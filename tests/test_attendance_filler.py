@@ -46,6 +46,7 @@ from app.models import (
 from app.notifier import (
     build_notification_email,
     load_smtp_credentials,
+    poll_imap_for_approval,
     save_smtp_credentials,
     send_gmail_notification,
 )
@@ -679,8 +680,84 @@ def test_gmail_notifier_and_env_storage(tmp_path: Path, monkeypatch: pytest.Monk
     )
     assert "Click Submit" in app_subj
     assert "http://127.0.0.1:8765/approve?token=tok123" in app_plain
-    assert "Approve &amp; Submit Both Forms" in app_html
+    assert "Approve &amp; Submit (Tap Send from Phone)" in app_html
+    assert "Submit from Laptop Browser" in app_html
     assert "mailto:hemanath.r65%40gmail.com" in app_html
+
+
+def test_poll_imap_for_approval_matches_mobile_reply_and_blocks_spoof(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from email.message import EmailMessage
+
+    monkeypatch.delenv("SMTP_EMAIL", raising=False)
+    monkeypatch.delenv("SMTP_APP_PASSWORD", raising=False)
+    monkeypatch.delenv("NOTIFY_EMAILS", raising=False)
+
+    env_file = tmp_path / ".env"
+    save_smtp_credentials("hemanath.r65@gmail.com", "abcdefghijklmnop", env_path=env_file)
+    cfg = build_default_config()
+    tok = "tok-xyz-123"
+
+    def _make_raw(from_addr: str, subj: str, body: str) -> bytes:
+        m = EmailMessage()
+        m["From"] = from_addr
+        m["To"] = "hemanath.r65@gmail.com"
+        m["Subject"] = subj
+        m.set_content(body)
+        return m.as_bytes()
+
+    # 1) Outgoing [Action Required] email + unauthorized sender must NOT approve.
+    messages_case1 = {
+        b"1": _make_raw("hemanath.r65@gmail.com", "[Action Required] Click Submit to Record Attendance (17/12/2026)", f"token={tok}"),
+        b"2": _make_raw("attacker@evil.com", f"APPROVE ATTENDANCE {tok}", f"APPROVE {tok}"),
+    }
+
+    class FakeIMAP:
+        def __init__(self, store_dict):
+            self.store = store_dict
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def login(self, user, pw):
+            return ("OK", [b"Logged in"])
+
+        def select(self, mailbox, readonly=True):
+            return ("OK", [b"2"])
+
+        def search(self, charset, *criteria):
+            ids = b" ".join(self.store.keys())
+            return ("OK", [ids])
+
+        def fetch(self, msg_id, spec):
+            return ("OK", [(b"1 (RFC822)", self.store[msg_id])])
+
+    assert poll_imap_for_approval(cfg, tok, env_path=env_file, imap_factory=lambda: FakeIMAP(messages_case1)) is None
+
+    # 2) Mobile mailto reply from student's Saveetha account approves.
+    messages_case2 = {
+        **messages_case1,
+        b"3": _make_raw("252410024.sclas@saveetha.com", f"APPROVE ATTENDANCE {tok}", f"APPROVE {tok}"),
+    }
+    assert (
+        poll_imap_for_approval(cfg, tok, env_path=env_file, imap_factory=lambda: FakeIMAP(messages_case2))
+        == "252410024.sclas@saveetha.com"
+    )
+
+    # 3) Plain Re: reply saying APPROVE also works.
+    messages_case3 = {
+        b"4": _make_raw(
+            "252410007.sclas@saveetha.com",
+            "Re: [Action Required] Click Submit to Record Attendance (17/12/2026)",
+            f"APPROVE\n\nOn Thu wrote:\n> http://127.0.0.1:8769/approve?token={tok}",
+        ),
+    }
+    assert (
+        poll_imap_for_approval(cfg, tok, env_path=env_file, imap_factory=lambda: FakeIMAP(messages_case3))
+        == "252410007.sclas@saveetha.com"
+    )
 
 
 def test_scheduler_launcher_and_schtasks_parser(tmp_path: Path) -> None:

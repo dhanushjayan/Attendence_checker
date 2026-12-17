@@ -44,6 +44,7 @@ from app.models import (
     WorkflowMode,
     parse_reporting_time,
 )
+from app.notifier import poll_imap_for_approval
 
 
 @dataclass(frozen=True)
@@ -847,6 +848,7 @@ async def run_sequential_in_context(
     cancel_event: asyncio.Event | None = None,
     approve_event: asyncio.Event | None = None,
     approval_url: str = "",
+    imap_check_fn: Callable[[], str | None] | None = None,
     poll_interval_s: float = 0.75,
     mode_label: str = "Running Chrome (CDP)",
     layout: WindowLayout = "side_by_side",
@@ -1052,12 +1054,26 @@ async def run_sequential_in_context(
             initial_ready_event.set()
 
         # Poll non-destructively until Gmail approval triggers submit, user submits in Chrome, or cancels.
+        last_imap_poll = 0.0
         while True:
             if cancel_event and cancel_event.is_set():
                 snapshot.state = "cancelled"
                 snapshot.summary = "Watch stopped. Any filled form in Chrome remains open."
                 _emit()
                 return snapshot
+
+            if approve_event is not None and not approve_event.is_set() and imap_check_fn is not None:
+                now_mono = asyncio.get_event_loop().time()
+                if now_mono - last_imap_poll >= 4.0:
+                    last_imap_poll = now_mono
+                    approver = await asyncio.to_thread(imap_check_fn)
+                    if approver:
+                        approve_event.set()
+                        snapshot.summary = (
+                            f"Mobile email approval received from {approver}! "
+                            f"Submitting Form {idx + 1}/{len(profiles)} ({profile.name})..."
+                        )
+                        _emit()
 
             if approve_event is not None and approve_event.is_set():
                 snapshot.state = "submitting"
@@ -1200,6 +1216,16 @@ class AttendanceRunManager:
                 summary="Connecting to Chrome (if prompted in Chrome, click 'Allow remote debugging')...",
             )
 
+            token_for_run = self._approval_token
+
+            def _poll_imap() -> str | None:
+                if not token_for_run or self._approval_token != token_for_run:
+                    return None
+                approver = poll_imap_for_approval(config, token_for_run)
+                if approver:
+                    self._approval_token = None
+                return approver
+
             def _update_snapshot(new_snap: RunStateSnapshot) -> None:
                 self._snapshot = new_snap
                 if on_state_change:
@@ -1237,6 +1263,7 @@ class AttendanceRunManager:
                             cancel_event=self._cancel_event,
                             approve_event=self._approve_event,
                             approval_url=approval_url,
+                            imap_check_fn=_poll_imap if token_for_run else None,
                             mode_label=mode_label,
                             layout=layout,
                             initial_ready_event=initial_ready,
