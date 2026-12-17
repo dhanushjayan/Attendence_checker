@@ -660,6 +660,34 @@ def test_scheduler_launcher_and_schtasks_parser(tmp_path: Path) -> None:
     assert "11:00:00" in parsed["next run time"]
 
 
+def test_cdp_connect_falls_back_to_dedicated_in_auto_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    import app.form_filler as ff
+
+    calls: list[str] = []
+
+    class FakeChromium:
+        async def connect_over_cdp(self, endpoint: str, timeout: float | None = None):
+            calls.append(endpoint)
+            if "9222" in endpoint:
+                raise TimeoutError("Allow remote debugging prompt timed out")
+            return f"browser:{endpoint}"
+
+    class FakePW:
+        chromium = FakeChromium()
+
+    monkeypatch.setattr(ff, "resolve_cdp_endpoint", lambda *args, **kwargs: "ws://127.0.0.1:9222/devtools/browser/test")
+    monkeypatch.setattr(ff, "find_chrome_executable", lambda *args, **kwargs: "chrome.exe")
+    monkeypatch.setattr(ff, "launch_dedicated_chrome", lambda *args, **kwargs: "ws://127.0.0.1:54321/devtools/browser/dedicated")
+
+    browser, label = asyncio.run(ff._connect_browser_with_fallback(FakePW(), "auto", ""))
+    assert browser == "browser:ws://127.0.0.1:54321/devtools/browser/dedicated"
+    assert label == "Dedicated App Chrome"
+    assert len(calls) == 2
+
+    with pytest.raises(RuntimeError, match="Allow remote debugging"):
+        asyncio.run(ff._connect_browser_with_fallback(FakePW(), "running", ""))
+
+
 def test_github_pages_static_site_renders_without_errors() -> None:
     docs_dir = Path(__file__).resolve().parent.parent / "docs"
     assert (docs_dir / "index.html").is_file()

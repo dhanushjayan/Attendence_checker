@@ -552,30 +552,49 @@ async def _open_target_pages(
         return pages
 
 
-def _resolve_browser_endpoint(mode: BrowserMode, chrome_path: str) -> tuple[str, str]:
-    """Determine the CDP endpoint and human-readable mode label."""
-    running_endpoint = resolve_cdp_endpoint(get_running_chrome_user_data_dir(), fallback_port=9222)
+async def _connect_browser_with_fallback(
+    pw,
+    browser_mode: BrowserMode,
+    chrome_path: str,
+    cdp_timeout_ms: float = 7000,
+) -> tuple[Browser, str]:
+    """Connect to Running Chrome if responsive, falling back to Dedicated Chrome in auto mode."""
+    running_endpoint = (
+        await asyncio.to_thread(
+            resolve_cdp_endpoint, get_running_chrome_user_data_dir(), 9222
+        )
+        if browser_mode in ("auto", "running")
+        else None
+    )
 
-    if mode == "running":
-        if not running_endpoint:
-            raise RuntimeError(
-                "Running Chrome remote debugging is not active. "
-                "Open chrome://inspect/#remote-debugging in Chrome and enable remote debugging, "
-                "or switch Browser Mode to 'Dedicated App Chrome' or 'Auto'."
-            )
-        return running_endpoint, "Running Chrome (CDP)"
+    if running_endpoint:
+        try:
+            browser = await pw.chromium.connect_over_cdp(running_endpoint, timeout=cdp_timeout_ms)
+            return browser, "Running Chrome (CDP)"
+        except Exception as exc:
+            if browser_mode == "running":
+                raise RuntimeError(
+                    "Running Chrome did not accept the remote debugging connection in time "
+                    "(check for an 'Allow remote debugging?' prompt in Chrome, or switch Chrome Target to 'Dedicated App Chrome'). "
+                    f"Details: {exc}"
+                ) from exc
+
+    if browser_mode == "running":
+        raise RuntimeError(
+            "Running Chrome remote debugging is not active. "
+            "Open chrome://inspect/#remote-debugging in Chrome and enable remote debugging, "
+            "or switch Chrome Target to 'Dedicated App Chrome' or 'Auto'."
+        )
 
     chrome_exe = find_chrome_executable(chrome_path)
-    if mode == "auto" and running_endpoint:
-        return running_endpoint, "Running Chrome (CDP)"
-
     if not chrome_exe:
         raise RuntimeError(
             "Google Chrome executable was not found. Please install Chrome or set Chrome Path in Settings."
         )
 
-    endpoint = launch_dedicated_chrome(chrome_exe, DEDICATED_PROFILE_DIR)
-    return endpoint, "Dedicated App Chrome"
+    endpoint = await asyncio.to_thread(launch_dedicated_chrome, chrome_exe, DEDICATED_PROFILE_DIR)
+    browser = await pw.chromium.connect_over_cdp(endpoint, timeout=12000)
+    return browser, "Dedicated App Chrome"
 
 
 async def _run_simultaneous_isolated_profiles(
@@ -890,24 +909,20 @@ class AttendanceRunManager:
                 )
                 return self.get_snapshot()
 
-            try:
-                endpoint, mode_label = await asyncio.to_thread(
-                    _resolve_browser_endpoint, browser_mode, config.chrome_path
-                )
-            except Exception as exc:
-                self._snapshot = RunStateSnapshot(
-                    state="error",
-                    mode_used=browser_mode,
-                    layout_used=layout,
-                    workflow_used="sequential",
-                    date_used=date_value,
-                    summary=str(exc),
-                )
-                return self.get_snapshot()
-
             self._advance_event = asyncio.Event()
             self._cancel_event = asyncio.Event()
             initial_ready = asyncio.Event()
+            self._snapshot = RunStateSnapshot(
+                run_id=uuid.uuid4().hex[:10],
+                state="starting",
+                active_index=0,
+                total_profiles=len(profiles),
+                mode_used=browser_mode,
+                layout_used=layout,
+                workflow_used="sequential",
+                date_used=date_value,
+                summary="Connecting to Chrome (if prompted in Chrome, click 'Allow remote debugging')...",
+            )
 
             def _update_snapshot(new_snap: RunStateSnapshot) -> None:
                 self._snapshot = new_snap
@@ -915,8 +930,25 @@ class AttendanceRunManager:
                     on_state_change(new_snap)
 
             async def _runner() -> RunStateSnapshot:
+                mode_label = browser_mode
                 async with async_playwright() as pw:
-                    browser = await pw.chromium.connect_over_cdp(endpoint)
+                    try:
+                        browser, mode_label = await _connect_browser_with_fallback(
+                            pw, browser_mode, config.chrome_path
+                        )
+                    except Exception as exc:
+                        self._snapshot = RunStateSnapshot(
+                            state="error",
+                            mode_used=browser_mode,
+                            layout_used=layout,
+                            workflow_used="sequential",
+                            date_used=date_value,
+                            summary=str(exc),
+                        )
+                        if not initial_ready.is_set():
+                            initial_ready.set()
+                        return self._snapshot
+
                     try:
                         context = browser.contexts[0] if browser.contexts else await browser.new_context()
                         return await run_sequential_in_context(
@@ -982,23 +1014,21 @@ async def run_attendance_fill(
     if effective_workflow == "simultaneous_profiles":
         return await _run_simultaneous_isolated_profiles(config, profiles, date_value, layout)
 
-    try:
-        endpoint, mode_label = await asyncio.to_thread(
-            _resolve_browser_endpoint, browser_mode, config.chrome_path
-        )
-    except Exception as exc:
-        return RunResponse(
-            ok=False,
-            mode_used=browser_mode,
-            layout_used=layout,
-            workflow_used=effective_workflow,
-            date_used=date_value,
-            summary=str(exc),
-            results=[],
-        )
-
     async with async_playwright() as pw:
-        browser = await pw.chromium.connect_over_cdp(endpoint)
+        try:
+            browser, mode_label = await _connect_browser_with_fallback(
+                pw, browser_mode, config.chrome_path
+            )
+        except Exception as exc:
+            return RunResponse(
+                ok=False,
+                mode_used=browser_mode,
+                layout_used=layout,
+                workflow_used=effective_workflow,
+                date_used=date_value,
+                summary=str(exc),
+                results=[],
+            )
         try:
             context = browser.contexts[0] if browser.contexts else await browser.new_context()
 
