@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Internship Attendance Launcher</title>
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body>
+    <div class="shell">
+      <header class="topbar">
+        <div class="topbar-main">
+          <h1>Internship Attendance Launcher</h1>
+          <p class="subtitle" id="form-subtitle">
+            Internship Attendance BCA 'A' Section Batch 2024-2027
+          </p>
+        </div>
+        <div class="topbar-status">
+          <div class="safety-note" title="Automation never clicks the Google Form Submit button">
+            Manual submit only
+          </div>
+          <button type="button" class="status-pill" id="chrome-status-btn" title="Refresh Chrome connection status">
+            <span class="dot" id="chrome-dot"></span>
+            <span id="chrome-status-text">Checking Chrome...</span>
+          </button>
+        </div>
+      </header>
+
+      <section class="control-deck" aria-label="Daily run controls">
+        <div class="control-group">
+          <label for="date-format">Attendance Date</label>
+          <div class="inline-controls">
+            <select id="date-format">
+              <option value="DD/MM/YYYY">Today (DD/MM/YYYY)</option>
+              <option value="YYYY-MM-DD">Today (YYYY-MM-DD)</option>
+              <option value="DD-MM-YYYY">Today (DD-MM-YYYY)</option>
+              <option value="custom">Custom date</option>
+              <option value="blank">Leave blank</option>
+            </select>
+            <input
+              type="text"
+              id="custom-date"
+              class="mono-input"
+              placeholder="e.g. 17/12/2026"
+              aria-label="Date value"
+            />
+          </div>
+        </div>
+
+        <div class="control-group">
+          <label for="workflow-mode">Filling Flow</label>
+          <select id="workflow-mode">
+            <option value="sequential">One-by-one (Auto-next on Submit — Recommended)</option>
+            <option value="simultaneous_profiles">Both at once (Separate Chrome Profiles / Accounts)</option>
+            <option value="simultaneous_shared">Both tabs in 1 Google account (May cause draft conflict)</option>
+          </select>
+        </div>
+
+        <div class="control-group" id="layout-group">
+          <label>Simultaneous Layout</label>
+          <div class="segmented" role="group" aria-label="Window layout">
+            <button type="button" class="seg-btn" data-layout="side_by_side">
+              Side-by-side
+            </button>
+            <button type="button" class="seg-btn" data-layout="tabs">
+              Two tabs
+            </button>
+          </div>
+        </div>
+
+        <div class="control-group">
+          <label for="browser-mode">Chrome Target</label>
+          <select id="browser-mode">
+            <option value="auto">Auto (Running Chrome or Dedicated Chrome)</option>
+            <option value="running">Running Chrome (via remote debugging)</option>
+            <option value="dedicated">Dedicated App Chrome profile</option>
+          </select>
+        </div>
+
+        <div class="control-action">
+          <button type="button" class="btn-primary" id="fill-both-btn">
+            Start Attendance
+          </button>
+        </div>
+      </section>
+
+      <div id="workflow-hint" class="workflow-hint hidden"></div>
+      <div id="banner" class="banner hidden" role="status" aria-live="polite"></div>
+
+      <section class="results-panel hidden" id="results-panel" aria-label="Live progress and verification">
+        <div class="results-header">
+          <div>
+            <h2>Live Run Progress &amp; Verification</h2>
+            <p class="muted" id="results-summary"></p>
+          </div>
+          <div class="results-actions">
+            <span class="meta-tag" id="results-meta"></span>
+            <button type="button" class="btn-secondary hidden" id="advance-next-btn">
+              Open Next Person Now
+            </button>
+            <button type="button" class="btn-danger-ghost hidden" id="cancel-run-btn">
+              Stop Watching
+            </button>
+          </div>
+        </div>
+        <div class="results-grid" id="results-grid"></div>
+      </section>
+
+      <section class="section-head">
+        <div>
+          <h2>Intern Attendance Sheets</h2>
+          <p class="muted">
+            One-by-one mode fills Person 1, waits for you to attach the photo &amp; click Submit, then automatically opens Person 2 with zero Google Forms draft conflicts.
+          </p>
+        </div>
+        <div class="head-actions">
+          <button type="button" class="btn-ghost" id="add-person-btn">+ Add Intern</button>
+          <button type="button" class="btn-secondary" id="save-config-btn">Save Changes</button>
+        </div>
+      </section>
+
+      <main class="profiles-grid" id="profiles-grid" aria-live="polite"></main>
+
+      <section class="automation-grid" aria-label="Daily schedule and Gmail alerts">
+        <article class="automation-card">
+          <div class="card-head">
+            <div class="card-title-wrap">
+              <span class="slot-badge">10:30 AM</span>
+              <strong>Windows Daily Auto-Fill Schedule</strong>
+            </div>
+            <span class="meta-tag" id="schedule-badge">Checking...</span>
+          </div>
+          <p class="muted" id="schedule-desc">
+            Runs every day at 10:30 AM sharp on your PC using Chrome, opens &amp; fills Person 1, sends a Gmail alert, and opens Person 2 right after Submit.
+          </p>
+          <div class="fields-two-col">
+            <div class="field-row">
+              <label for="schedule-time">Daily Time (24h HH:MM)</label>
+              <input type="text" id="schedule-time" class="mono-input" value="10:30" />
+            </div>
+            <div class="field-row">
+              <label>Next Run</label>
+              <input type="text" id="schedule-next-run" class="mono-input" disabled value="-" />
+            </div>
+          </div>
+          <div class="card-actions-row">
+            <button type="button" class="btn-secondary" id="install-schedule-btn">
+              Enable 10:30 AM Schedule
+            </button>
+            <button type="button" class="btn-danger-ghost" id="remove-schedule-btn">
+              Disable Schedule
+            </button>
+          </div>
+        </article>
+
+        <article class="automation-card">
+          <div class="card-head">
+            <div class="card-title-wrap">
+              <span class="slot-badge">GMAIL</span>
+              <strong>Daily Alerts &amp; Mobile Pre-fill Links</strong>
+            </div>
+            <span class="meta-tag" id="smtp-badge">Checking...</span>
+          </div>
+          <div class="fields-two-col">
+            <div class="field-row">
+              <label for="notify-sender">Sender Gmail</label>
+              <input type="email" id="notify-sender" class="mono-input" />
+            </div>
+            <div class="field-row">
+              <label for="notify-app-password">Gmail App Password (stored only in local .env)</label>
+              <input
+                type="password"
+                id="notify-app-password"
+                class="mono-input"
+                placeholder="16-char Google App Password"
+              />
+            </div>
+          </div>
+          <div class="field-row">
+            <label for="notify-recipients">Recipient Gmail Addresses (comma-separated)</label>
+            <input type="text" id="notify-recipients" class="mono-input" />
+          </div>
+          <div class="field-row">
+            <label for="notify-mobiles">Reference Mobile Numbers (for SMS gateway / records)</label>
+            <input type="text" id="notify-mobiles" class="mono-input" />
+          </div>
+          <div class="card-actions-row">
+            <button type="button" class="btn-secondary" id="save-notify-btn">
+              Save Gmail Settings
+            </button>
+            <button type="button" class="btn-ghost" id="test-notify-btn">
+              Send Test Email
+            </button>
+          </div>
+        </article>
+      </section>
+
+      <details class="advanced-panel">
+        <summary>Form, GitHub &amp; Workspace Settings</summary>
+        <div class="advanced-body">
+          <div class="field-row">
+            <label for="form-url">Google Form URL</label>
+            <input type="url" id="form-url" class="mono-input" />
+          </div>
+          <div class="field-row">
+            <label for="photo-folder">Geo Tag Photos Folder (optional shortcut)</label>
+            <div class="inline-controls">
+              <input
+                type="text"
+                id="photo-folder"
+                class="mono-input"
+                placeholder="e.g. C:\Users\heman\Pictures\GeoTag"
+              />
+              <button type="button" class="btn-ghost" id="open-photo-folder-btn">
+                Open Folder
+              </button>
+            </div>
+          </div>
+          <div class="field-row">
+            <label for="chrome-path">Chrome Executable Override (optional)</label>
+            <input
+              type="text"
+              id="chrome-path"
+              class="mono-input"
+              placeholder="Auto-detected if left blank"
+            />
+          </div>
+          <div class="advanced-footer">
+            <button type="button" class="btn-danger-ghost" id="reset-config-btn">
+              Reset to Defaults
+            </button>
+            <span class="muted">
+              GitHub Actions workflow runs at 10:30 AM IST (05:00 UTC) using repository secrets SMTP_EMAIL and SMTP_APP_PASSWORD; static mobile launcher lives in docs/.
+            </span>
+          </div>
+        </div>
+      </details>
+    </div>
+
+    <script src="/static/app.js"></script>
+  </body>
+</html>

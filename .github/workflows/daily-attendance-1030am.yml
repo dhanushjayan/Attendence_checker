@@ -1,0 +1,29 @@
+name: Daily 10:30 AM IST Attendance Notification
+
+on:
+  schedule:
+    # 05:00 UTC == 10:30 AM IST (UTC+05:30) every day
+    - cron: "0 5 * * *"
+  workflow_dispatch:
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: python -m pip install --upgrade pip && pip install -r requirements.txt
+
+      - name: Send 10:30 AM IST Gmail reminder with pre-filled form links
+        env:
+          SMTP_EMAIL: ${{ secrets.SMTP_EMAIL }}
+          SMTP_APP_PASSWORD: ${{ secrets.SMTP_APP_PASSWORD }}
+          NOTIFY_EMAILS: ${{ secrets.NOTIFY_EMAILS }}
+        run: python scripts/cloud_notify.py

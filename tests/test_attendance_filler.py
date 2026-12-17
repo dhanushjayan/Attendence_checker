@@ -1,0 +1,700 @@
+"""Unit, API, and Playwright end-to-end tests for the attendance filling system."""
+
+from __future__ import annotations
+
+import asyncio
+import http.server
+import socket
+import socketserver
+import threading
+from datetime import date
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from playwright.async_api import async_playwright
+
+from app.chrome_manager import (
+    DEDICATED_PROFILE_DIR,
+    EXTRA_PROFILES_DIR,
+    get_profile_chrome_dir,
+    read_devtools_active_port,
+)
+from app.config_store import ConfigStore, build_default_config
+from app.form_filler import (
+    AttendanceRunManager,
+    cleanup_stale_form_tabs,
+    extract_form_key,
+    fill_single_form_page,
+    run_sequential_in_context,
+)
+from app.main import create_app
+from app.models import (
+    AppConfig,
+    FormFillResult,
+    PersonProfile,
+    RunResponse,
+    RunStateSnapshot,
+    build_prefilled_form_url,
+    normalize_schedule_time,
+    parse_reporting_time,
+    resolve_date_value,
+    to_24h_time,
+)
+from app.notifier import (
+    build_notification_email,
+    load_smtp_credentials,
+    save_smtp_credentials,
+    send_gmail_notification,
+)
+from app.scheduler import _parse_schtasks_list, write_scheduled_launcher_script
+
+
+MOCK_FORM_PATH = "/forms/d/e/1FAIpQLSf-P8TxRmDkBCU9Vh7kT5Lel5vyQYOmPayra9huiLhHZXQu1g/viewform"
+
+MOCK_GOOGLE_FORM_HTML = """<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Internship Attendance Mock</title></head>
+<body>
+  <form id="mock-form" action="#submitted">
+    <input type="hidden" name="entry.1229001317" value="STALE_DRAFT_SHOULD_BE_REPLACED" />
+    <input type="hidden" name="entry.1750006130" value="" />
+    <input type="hidden" name="entry.1658021481" value="" />
+    <input type="hidden" name="entry.906814969" value="" />
+    <input type="hidden" name="entry.1218878544" value="" />
+    <input type="hidden" name="entry.528179338" value="" />
+    <input type="hidden" name="entry.1388574936" value="" />
+    <input type="hidden" name="entry.453167029_hour" value="" />
+    <input type="hidden" name="entry.453167029_minute" value="" />
+
+    <div role="listitem">
+      <div data-params="%.@.[458806497,&quot;Register Number&quot;,null,0,[[1229001317,null,true]]]">
+        <div role="heading">Register Number *</div>
+        <input type="text" jsname="YPqjbf" data-entry="entry.1229001317" value="STALE_DRAFT_SHOULD_BE_REPLACED" required />
+      </div>
+    </div>
+    <div role="listitem">
+      <div data-params="%.@.[105588894,&quot;Name&quot;,null,0,[[1750006130,null,true]]]">
+        <div role="heading">Name *</div>
+        <input type="text" jsname="YPqjbf" data-entry="entry.1750006130" required />
+      </div>
+    </div>
+    <div role="listitem">
+      <div data-params="%.@.[1559923592,&quot;Date&quot;,null,0,[[1658021481,null,true]]]">
+        <div role="heading">Date *</div>
+        <input type="text" jsname="YPqjbf" data-entry="entry.1658021481" required />
+      </div>
+    </div>
+    <div role="listitem">
+      <div data-params="%.@.[421639778,&quot;Company Name&quot;,null,0,[[906814969,null,true]]]">
+        <div role="heading">Company Name *</div>
+        <input type="text" jsname="YPqjbf" data-entry="entry.906814969" required />
+      </div>
+    </div>
+    <div role="listitem">
+      <div data-params="%.@.[1638315301,&quot;Reporting Time&quot;,null,10,[[453167029,null,true]]]">
+        <div role="heading">Reporting Time *</div>
+        <input type="text" role="combobox" aria-label="Hour" data-entry="entry.453167029_hour" min="1" max="12" maxlength="2" />
+        <input type="text" role="combobox" aria-label="Minute" data-entry="entry.453167029_minute" min="0" max="59" maxlength="2" />
+        <div role="listbox" aria-label="AM or PM">
+          <div role="option" data-value="AM" aria-selected="true">AM</div>
+          <div role="option" data-value="PM" aria-selected="false">PM</div>
+        </div>
+      </div>
+    </div>
+    <div role="listitem">
+      <div data-params="%.@.[1976674689,&quot;Designation&quot;,null,0,[[1218878544,null,true]]]">
+        <div role="heading">Designation *</div>
+        <input type="text" jsname="YPqjbf" data-entry="entry.1218878544" required />
+      </div>
+    </div>
+    <div role="listitem">
+      <div data-params="%.@.[94595191,&quot;Internship Supervisor Name&quot;,null,0,[[528179338,null,true]]]">
+        <div role="heading">Internship Supervisor Name *</div>
+        <input type="text" jsname="YPqjbf" data-entry="entry.528179338" required />
+      </div>
+    </div>
+    <div role="listitem">
+      <div data-params="%.@.[711442752,&quot;Supervisor Contact No&quot;,null,0,[[1388574936,null,true]]]">
+        <div role="heading">Supervisor Contact No *</div>
+        <input type="text" jsname="YPqjbf" data-entry="entry.1388574936" required />
+      </div>
+    </div>
+    <div role="listitem">
+      <div data-params="%.@.[1355464336,&quot;Upload Geo Tag Photo&quot;,null,13,[[358397092,null,true]]]">
+        <div role="heading">Upload Geo Tag Photo *</div>
+        <div role="list" aria-label="Selected files"></div>
+        <div role="button" aria-label="Add file">Add file</div>
+      </div>
+    </div>
+    <button type="submit" id="submit-btn">Submit</button>
+  </form>
+  <script>
+    window.__submitted = false;
+    document.querySelectorAll('input[data-entry]').forEach(function (vis) {
+      function sync() {
+        var h = document.querySelector('input[type="hidden"][name="' + vis.dataset.entry + '"]');
+        if (h) h.value = vis.value;
+      }
+      vis.addEventListener('input', sync);
+      vis.addEventListener('change', sync);
+      vis.addEventListener('blur', sync);
+    });
+    document.getElementById('mock-form').addEventListener('submit', function (e) {
+      e.preventDefault();
+      window.__submitted = true;
+      document.body.innerHTML = '<div class="freebirdFormviewerViewResponseConfirmationMessage">Your response has been recorded.</div><a href="#">Submit another response</a>';
+    });
+    document.querySelectorAll('[role="listbox"] [role="option"]').forEach(function (opt) {
+      opt.addEventListener('click', function () {
+        var box = opt.closest('[role="listbox"]');
+        box.querySelectorAll('[role="option"]').forEach(function (o) {
+          o.setAttribute('aria-selected', o === opt ? 'true' : 'false');
+        });
+      });
+    });
+  </script>
+</body>
+</html>
+"""
+
+
+def test_parse_reporting_time_variants() -> None:
+    assert parse_reporting_time("8:00 am") == ("08", "00", "AM")
+    assert parse_reporting_time("08:00 AM") == ("08", "00", "AM")
+    assert parse_reporting_time("12:05 pm") == ("12", "05", "PM")
+    assert parse_reporting_time("14:30") == ("02", "30", "PM")
+    assert parse_reporting_time("0:15") == ("12", "15", "AM")
+
+    with pytest.raises(ValueError):
+        parse_reporting_time("13:00 PM")
+    with pytest.raises(ValueError):
+        parse_reporting_time("8:75 AM")
+    with pytest.raises(ValueError):
+        parse_reporting_time("not-a-time")
+
+
+def test_resolve_date_value_modes() -> None:
+    sample = date(2026, 12, 4)
+    assert resolve_date_value("DD/MM/YYYY", today=sample) == "04/12/2026"
+    assert resolve_date_value("YYYY-MM-DD", today=sample) == "2026-12-04"
+    assert resolve_date_value("DD-MM-YYYY", today=sample) == "04-12-2026"
+    assert resolve_date_value("custom", " 04 Dec 2026 ", today=sample) == "04 Dec 2026"
+    assert resolve_date_value("blank", "ignored", today=sample) == ""
+
+
+def test_config_store_seeds_and_persists(tmp_path: Path) -> None:
+    cfg_path = tmp_path / "config.json"
+    store = ConfigStore(cfg_path)
+
+    loaded = store.load()
+    assert cfg_path.is_file()
+    assert loaded.auto_submit is False
+    assert loaded.workflow_mode == "sequential"
+    assert [p.name for p in loaded.profiles] == ["Dhanush H", "Vishal R"]
+    assert [p.register_number for p in loaded.profiles] == ["252410024", "252410007"]
+    assert loaded.profiles[0].designation == "AI/ML Intern"
+    assert loaded.profiles[1].designation == "UI/UX Design Intern"
+
+    loaded.profiles[0].reporting_time = "9:15 am"
+    store.save(loaded)
+    reloaded = store.load()
+    assert reloaded.profiles[0].reporting_time == "9:15 am"
+
+    reset_cfg = store.reset()
+    assert reset_cfg.profiles[0].reporting_time == "8:00 AM"
+
+
+def test_chrome_profile_dirs_and_devtools_port(tmp_path: Path) -> None:
+    assert read_devtools_active_port(tmp_path) is None
+    (tmp_path / "DevToolsActivePort").write_text("9222\n/devtools/browser/abc-123\n", encoding="utf-8")
+    assert read_devtools_active_port(tmp_path) == (9222, "/devtools/browser/abc-123")
+
+    assert get_profile_chrome_dir("person-1", 0) == DEDICATED_PROFILE_DIR
+    assert get_profile_chrome_dir("person-2", 1) == EXTRA_PROFILES_DIR / "person-2"
+    assert extract_form_key(f"https://docs.google.com{MOCK_FORM_PATH}") == "1FAIpQLSf-P8TxRmDkBCU9Vh7kT5Lel5vyQYOmPayra9huiLhHZXQu1g"
+
+
+def test_find_available_port_skips_busy_port() -> None:
+    from cli import find_available_port
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as occupied:
+        occupied.bind(("127.0.0.1", 0))
+        busy_port = occupied.getsockname()[1]
+        chosen = find_available_port("127.0.0.1", busy_port)
+        assert chosen != busy_port
+        assert chosen > busy_port
+
+
+def test_fastapi_endpoints_and_static_assets(tmp_path: Path) -> None:
+    store = ConfigStore(tmp_path / "config.json")
+    captured: list[tuple[list[str], str, str, str, str]] = []
+
+    class FakeRunManager(AttendanceRunManager):
+        async def start_sequential(
+            self, config, profiles, date_value, browser_mode, layout, on_state_change=None
+        ):
+            self._snapshot = RunStateSnapshot(
+                run_id="test-run",
+                state="waiting_for_submit",
+                active_index=0,
+                total_profiles=len(profiles),
+                mode_used="Running Chrome (CDP)",
+                layout_used=layout,
+                workflow_used="sequential",
+                date_used=date_value,
+                summary="Form 1/2 filled & verified.",
+                results=[
+                    FormFillResult(
+                        profile_id=profiles[0].id,
+                        person_name=profiles[0].name,
+                        register_number=profiles[0].register_number,
+                        status="filled",
+                        message="Ready to submit",
+                        submitted=False,
+                    ),
+                    FormFillResult(
+                        profile_id=profiles[1].id,
+                        person_name=profiles[1].name,
+                        register_number=profiles[1].register_number,
+                        status="pending",
+                        message="Queued",
+                        submitted=False,
+                    ),
+                ],
+            )
+            return self.get_snapshot()
+
+    async def fake_runner(
+        config: AppConfig,
+        profiles: list[PersonProfile],
+        date_value: str,
+        browser_mode: str,
+        layout: str,
+        workflow_mode: str,
+    ) -> RunResponse:
+        captured.append(([p.id for p in profiles], date_value, browser_mode, layout, workflow_mode))
+        return RunResponse(
+            ok=True,
+            mode_used="fake",
+            layout_used=layout,  # type: ignore[arg-type]
+            workflow_used=workflow_mode,  # type: ignore[arg-type]
+            date_used=date_value,
+            summary="Fake filled both",
+            results=[
+                FormFillResult(
+                    profile_id=p.id,
+                    person_name=p.name,
+                    register_number=p.register_number,
+                    status="filled",
+                    message="OK",
+                    submitted=False,
+                )
+                for p in profiles
+            ],
+        )
+
+    app = create_app(store=store, fill_runner=fake_runner, run_manager=FakeRunManager())
+    client = TestClient(app)
+
+    assert client.get("/api/health").json() == {"status": "ok"}
+    assert client.get("/").status_code == 200
+    assert client.get("/static/app.js").status_code == 200
+    assert client.get("/static/styles.css").status_code == 200
+
+    cfg_resp = client.get("/api/config").json()
+    assert len(cfg_resp["config"]["profiles"]) == 2
+    assert cfg_resp["config"]["workflow_mode"] == "sequential"
+
+    start_resp = client.post("/api/run/start", json={"date_format": "custom", "custom_date": "17/12/2026"})
+    assert start_resp.status_code == 200
+    snap = start_resp.json()
+    assert snap["state"] == "waiting_for_submit"
+    assert snap["results"][0]["status"] == "filled"
+    assert snap["results"][1]["status"] == "pending"
+    assert client.get("/api/run").json()["run_id"] == "test-run"
+
+    fill_resp = client.post(
+        "/api/fill",
+        json={
+            "date_format": "custom",
+            "custom_date": "17/12/2026",
+            "layout": "tabs",
+            "workflow_mode": "simultaneous_shared",
+        },
+    )
+    assert fill_resp.status_code == 200
+    body = fill_resp.json()
+    assert body["ok"] is True
+    assert all(r["submitted"] is False for r in body["results"])
+    assert captured == [(["person-1", "person-2"], "17/12/2026", "auto", "tabs", "simultaneous_shared")]
+
+
+def _start_mock_server(html_body: str = MOCK_GOOGLE_FORM_HTML) -> tuple[socketserver.TCPServer, str]:
+    encoded = html_body.encode("utf-8")
+
+    class MockFormHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(encoded)))
+            self.end_headers()
+            self.wfile.write(encoded)
+
+        def log_message(self, format: str, *args) -> None:  # pragma: no cover
+            return
+
+    class QuietTCPServer(socketserver.TCPServer):
+        allow_reuse_address = True
+
+    httpd = QuietTCPServer(("127.0.0.1", 0), MockFormHandler)
+    port = httpd.server_address[1]
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    return httpd, f"http://127.0.0.1:{port}{MOCK_FORM_PATH}"
+
+
+def test_playwright_fills_hidden_inputs_and_never_submits() -> None:
+    httpd, mock_url = _start_mock_server()
+
+    async def _run() -> None:
+        cfg = build_default_config()
+        p1, p2 = cfg.profiles[0], cfg.profiles[1].model_copy(update={"reporting_time": "2:15 PM"})
+
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(headless=True)
+            try:
+                context = await browser.new_context()
+                page1 = await context.new_page()
+                page2 = await context.new_page()
+
+                await asyncio.gather(
+                    page1.goto(mock_url, wait_until="domcontentloaded"),
+                    page2.goto(mock_url, wait_until="domcontentloaded"),
+                )
+
+                res1 = await fill_single_form_page(page1, p1, "17/12/2026", mock_url, already_navigated=True)
+                res2 = await fill_single_form_page(page2, p2, "17/12/2026", mock_url, already_navigated=True)
+
+                assert res1.status == "filled"
+                assert res2.status == "filled"
+                assert res1.submitted is False
+                assert res2.submitted is False
+                assert all(f.ok for f in res1.fields)
+                assert all(f.ok for f in res2.fields)
+
+                # Confirm hidden entry.* fields synced properly too.
+                assert await page1.locator('input[name="entry.1229001317"]').input_value() == "252410024"
+                assert await page1.locator('input[name="entry.1658021481"]').input_value() == "17/12/2026"
+                assert await page2.locator('input[name="entry.1229001317"]').input_value() == "252410007"
+                assert await page2.locator('input[name="entry.453167029_hour"]').input_value() == "02"
+                assert await page2.locator('input[name="entry.453167029_minute"]').input_value() == "15"
+
+                assert await page1.evaluate("() => window.__submitted") is False
+                assert await page2.evaluate("() => window.__submitted") is False
+            finally:
+                await browser.close()
+
+    try:
+        asyncio.run(_run())
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_sequential_flow_cleans_stale_tabs_and_auto_advances_on_submit() -> None:
+    httpd, mock_url = _start_mock_server()
+
+    async def _run() -> None:
+        cfg = build_default_config()
+        p1, p2 = cfg.profiles[0], cfg.profiles[1]
+
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(headless=True)
+            try:
+                context = await browser.new_context()
+
+                # Create two stale tabs: one empty duplicate (should be closed), one with an attached photo (preserved).
+                stale_empty = await context.new_page()
+                await stale_empty.goto(mock_url, wait_until="domcontentloaded")
+
+                photo_tab = await context.new_page()
+                await photo_tab.goto(mock_url, wait_until="domcontentloaded")
+                await photo_tab.evaluate(
+                    """() => {
+                        const list = document.querySelector('[role="list"][aria-label="Selected files"]');
+                        const item = document.createElement('div');
+                        item.textContent = 'photo.jpg';
+                        list.appendChild(item);
+                    }"""
+                )
+
+                snapshots: list[RunStateSnapshot] = []
+                person1_ready = asyncio.Event()
+                person2_ready = asyncio.Event()
+
+                def _on_update(snap: RunStateSnapshot) -> None:
+                    snapshots.append(snap)
+                    if snap.state == "waiting_for_submit" and snap.active_index == 0:
+                        person1_ready.set()
+                    elif snap.state == "waiting_for_submit" and snap.active_index == 1:
+                        person2_ready.set()
+
+                seq_task = asyncio.create_task(
+                    run_sequential_in_context(
+                        context=context,
+                        profiles=[p1, p2],
+                        form_url=mock_url,
+                        date_value="17/12/2026",
+                        on_update=_on_update,
+                        poll_interval_s=0.1,
+                    )
+                )
+
+                await asyncio.wait_for(person1_ready.wait(), timeout=15.0)
+                assert stale_empty.is_closed() is True
+                assert photo_tab.is_closed() is False
+
+                # Find the active Form 1 page and verify Dhanush H is filled without submitting.
+                active_pages = [p for p in context.pages if p != photo_tab]
+                assert len(active_pages) == 1
+                form_page = active_pages[0]
+                assert await form_page.locator('input[name="entry.1750006130"]').input_value() == "Dhanush H"
+                assert await form_page.evaluate("() => window.__submitted") is False
+
+                # Simulate user clicking Submit on Form 1; Form 2 should open & fill Vishal R automatically.
+                await form_page.click("#submit-btn")
+                await asyncio.wait_for(person2_ready.wait(), timeout=15.0)
+
+                assert await form_page.locator('input[name="entry.1750006130"]').input_value() == "Vishal R"
+                assert await form_page.locator('input[name="entry.1229001317"]').input_value() == "252410007"
+                assert await form_page.locator('input[name="entry.1218878544"]').input_value() == "UI/UX Design Intern"
+                assert await form_page.evaluate("() => window.__submitted") is False
+
+                # Simulate user clicking Submit on Form 2 -> run completes cleanly.
+                await form_page.click("#submit-btn")
+                final_snap = await asyncio.wait_for(seq_task, timeout=10.0)
+                assert final_snap.state == "completed"
+                assert all(r.status == "submitted" and r.submitted for r in final_snap.results)
+            finally:
+                await browser.close()
+
+    try:
+        asyncio.run(_run())
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_dashboard_renders_without_js_errors_and_starts_sequential_run(tmp_path: Path) -> None:
+    import uvicorn
+
+    store = ConfigStore(tmp_path / "config.json")
+
+    class FakeRunManager(AttendanceRunManager):
+        async def start_sequential(
+            self, config, profiles, date_value, browser_mode, layout, on_state_change=None
+        ):
+            self._snapshot = RunStateSnapshot(
+                run_id="ui-run",
+                state="waiting_for_submit",
+                active_index=0,
+                total_profiles=len(profiles),
+                mode_used="Dedicated App Chrome",
+                layout_used=layout,
+                workflow_used="sequential",
+                date_used=date_value,
+                summary="Form 1/2 (Dhanush H) filled & verified. Attach photo & click Submit.",
+                results=[
+                    FormFillResult(
+                        profile_id=profiles[0].id,
+                        person_name=profiles[0].name,
+                        register_number=profiles[0].register_number,
+                        status="filled",
+                        message="All 8 fields filled & verified.",
+                        submitted=False,
+                    ),
+                    FormFillResult(
+                        profile_id=profiles[1].id,
+                        person_name=profiles[1].name,
+                        register_number=profiles[1].register_number,
+                        status="pending",
+                        message="Queued — opens automatically after previous submission.",
+                        submitted=False,
+                    ),
+                ],
+            )
+            return self.get_snapshot()
+
+    app = create_app(store=store, run_manager=FakeRunManager())
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error")
+    server = uvicorn.Server(config)
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+
+    async def _run_ui() -> None:
+        for _ in range(40):
+            if server.started:
+                break
+            await asyncio.sleep(0.1)
+
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(headless=True)
+            try:
+                page = await browser.new_page()
+                errors: list[str] = []
+                page.on("pageerror", lambda err: errors.append(str(err)))
+                page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
+
+                await page.goto(f"http://127.0.0.1:{port}/", wait_until="networkidle")
+                await page.wait_for_selector(".person-card")
+                assert await page.locator(".person-card").count() == 2
+                assert await page.locator("#workflow-mode").input_value() == "sequential"
+
+                await page.click("#fill-both-btn")
+                await page.wait_for_selector("#results-panel:not(.hidden)")
+                results_text = await page.locator("#results-panel").inner_text()
+                assert "Dhanush H (252410024)" in results_text
+                assert "Vishal R (252410007)" in results_text
+                assert await page.locator("#advance-next-btn").is_visible()
+                assert await page.locator("#cancel-run-btn").is_visible()
+                assert errors == []
+            finally:
+                await browser.close()
+
+    try:
+        asyncio.run(_run_ui())
+    finally:
+        server.should_exit = True
+        thread.join(timeout=3)
+
+
+def test_prefill_url_and_schedule_time_helpers() -> None:
+    assert normalize_schedule_time("10:30") == "10:30"
+    assert normalize_schedule_time("9:05") == "09:05"
+    with pytest.raises(ValueError):
+        normalize_schedule_time("25:00")
+
+    assert to_24h_time("8:00 AM") == "08:00"
+    assert to_24h_time("2:15 PM") == "14:15"
+
+    cfg = build_default_config()
+    url = build_prefilled_form_url(cfg.form_url, cfg.profiles[0], "17/12/2026")
+    assert "usp=pp_url" in url
+    assert "entry.1229001317=252410024" in url
+    assert "entry.1750006130=Dhanush+H" in url
+    assert "entry.1658021481=17%2F12%2F2026" in url
+    assert "entry.453167029=08%3A00" in url
+
+
+def test_gmail_notifier_and_env_storage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("SMTP_EMAIL", raising=False)
+    monkeypatch.delenv("SMTP_APP_PASSWORD", raising=False)
+    monkeypatch.delenv("NOTIFY_EMAILS", raising=False)
+
+    env_file = tmp_path / ".env"
+    save_smtp_credentials(
+        sender_email="hemanath.r65@gmail.com",
+        app_password="abcd efgh ijkl mnop",
+        recipients=["252410024.sclas@saveetha.com", "252410007.sclas@saveetha.com"],
+        env_path=env_file,
+    )
+    sender, pw, recips = load_smtp_credentials(env_path=env_file)
+    assert sender == "hemanath.r65@gmail.com"
+    assert pw == "abcdefghijklmnop"
+    assert recips == ["252410024.sclas@saveetha.com", "252410007.sclas@saveetha.com"]
+
+    cfg = build_default_config()
+    sent_messages: list[tuple[str, str, str]] = []
+
+    class FakeSMTP:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def login(self, user: str, password: str) -> None:
+            sent_messages.append(("login", user, password))
+
+        def send_message(self, msg) -> None:
+            sent_messages.append(("send", msg["To"], msg["Subject"]))
+
+    res = send_gmail_notification(
+        config=cfg,
+        profiles=cfg.profiles,
+        date_value="17/12/2026",
+        stage="cloud_reminder",
+        env_path=env_file,
+        smtp_factory=FakeSMTP,
+    )
+    assert res.ok is True
+    assert sent_messages[0] == ("login", "hemanath.r65@gmail.com", "abcdefghijklmnop")
+    assert "252410024.sclas@saveetha.com" in sent_messages[1][1]
+    assert "252410007.sclas@saveetha.com" in sent_messages[1][1]
+
+    subj, plain, html_body = build_notification_email(
+        cfg.profiles, "17/12/2026", cfg.form_url, "ready"
+    )
+    assert "10:30 AM" in subj
+    assert "252410024" in plain
+    assert "Open Pre-filled Form" in html_body
+
+
+def test_scheduler_launcher_and_schtasks_parser(tmp_path: Path) -> None:
+    bat = write_scheduled_launcher_script(launcher_path=tmp_path / "run_1030.bat", python_exe="python.exe")
+    text = bat.read_text(encoding="utf-8")
+    assert "cli.py" in text
+    assert "--notify" in text
+
+    parsed = _parse_schtasks_list("TaskName: \\InternshipAttendanceDaily1030AM\nNext Run Time: 12/18/2026 10:30:00 AM\nStart Time: 10:30:00 AM\n")
+    assert parsed["start time"] == "10:30:00 AM"
+    assert "10:30:00" in parsed["next run time"]
+
+
+def test_github_pages_static_site_renders_without_errors() -> None:
+    docs_dir = Path(__file__).resolve().parent.parent / "docs"
+    assert (docs_dir / "index.html").is_file()
+
+    import functools
+
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(docs_dir))
+
+    class QuietTCPServer(socketserver.TCPServer):
+        allow_reuse_address = True
+
+    httpd = QuietTCPServer(("127.0.0.1", 0), handler)
+    port = httpd.server_address[1]
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+
+    async def _run_pages() -> None:
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(headless=True)
+            try:
+                page = await browser.new_page()
+                errors: list[str] = []
+                page.on("pageerror", lambda err: errors.append(str(err)))
+                page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
+
+                await page.goto(f"http://127.0.0.1:{port}/index.html", wait_until="networkidle")
+                await page.wait_for_selector(".card")
+                assert await page.locator(".card").count() == 2
+                href0 = await page.locator("#open-link-0").get_attribute("href")
+                href1 = await page.locator("#open-link-1").get_attribute("href")
+                assert href0 and "252410024" in href0 and "Dhanush+H" in href0
+                assert href1 and "252410007" in href1 and "Vishal+R" in href1
+                assert errors == []
+            finally:
+                await browser.close()
+
+    try:
+        asyncio.run(_run_pages())
+    finally:
+        httpd.shutdown()
+        httpd.server_close()

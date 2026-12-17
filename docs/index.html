@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Internship Attendance Quick Launcher</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="shell">
+      <header class="topbar">
+        <div>
+          <h1>Internship Attendance Quick Launcher</h1>
+          <p class="subtitle">
+            Internship Attendance BCA 'A' Section Batch 2024-2027 · GitHub Pages Mobile &amp; Desktop Companion
+          </p>
+        </div>
+        <div class="badge-note">One-by-one prevents Google draft conflicts</div>
+      </header>
+
+      <section class="notice-card">
+        <strong>How to use cleanly (no "Update progress" popup):</strong>
+        Open <strong>Form 1 (Dhanush H)</strong>, attach the Geo Tag Photo, and click <strong>Submit</strong>.
+        Only after Dhanush is submitted, open <strong>Form 2 (Vishal R)</strong>, attach the photo, and click <strong>Submit</strong>.
+      </section>
+
+      <section class="control-bar">
+        <div class="control-item">
+          <label for="date-format">Attendance Date</label>
+          <div class="inline">
+            <select id="date-format">
+              <option value="DD/MM/YYYY">Today (DD/MM/YYYY)</option>
+              <option value="YYYY-MM-DD">Today (YYYY-MM-DD)</option>
+              <option value="DD-MM-YYYY">Today (DD-MM-YYYY)</option>
+              <option value="custom">Custom date</option>
+            </select>
+            <input type="text" id="date-value" class="mono" />
+          </div>
+        </div>
+        <div class="control-actions">
+          <button type="button" class="btn-secondary" id="reset-btn">Reset Defaults</button>
+        </div>
+      </section>
+
+      <main class="grid" id="cards-grid"></main>
+
+      <section class="info-card">
+        <h2>Daily 10:30 AM Automation &amp; Gmail Alerts</h2>
+        <ul>
+          <li>
+            <strong>Cloud (GitHub Actions):</strong> Runs daily at <strong>10:30 AM IST</strong> (<code>05:00 UTC</code>) and emails pre-filled links to
+            <code>252410024.sclas@saveetha.com</code>, <code>252410007.sclas@saveetha.com</code>, and <code>hemanath.r65@gmail.com</code>.
+          </li>
+          <li>
+            <strong>Windows PC (Exact 10:30 AM):</strong> Run <code>setup_daily_1030am.bat</code> locally so Chrome automatically opens and fills the form at 10:30 AM sharp and emails you to attach the Geo Tag Photo.
+          </li>
+        </ul>
+      </section>
+    </div>
+
+    <script src="./app.js"></script>
+  </body>
+</html>

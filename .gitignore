@@ -1,0 +1,18 @@
+# Local secrets & credentials (never commit to GitHub)
+.env
+
+# Personal local Geo Tag photos & Chrome user profiles
+assets/
+data/chrome_profile/
+data/chrome_profiles/
+data/scheduler.log
+run_daily_1030am.bat
+
+# Python / Test caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+.DS_Store
+Thumbs.db
