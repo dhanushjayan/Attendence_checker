@@ -7,6 +7,7 @@ data/chrome_profile/
 data/chrome_profiles/
 data/scheduler.log
 run_daily_1030am.bat
+run_daily_schedule.bat
 
 # Python / Test caches
 __pycache__/

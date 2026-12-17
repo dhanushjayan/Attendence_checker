@@ -17,6 +17,7 @@ from app.models import (
     NotificationResult,
     PersonProfile,
     build_prefilled_form_url,
+    format_schedule_time_12h,
 )
 
 
@@ -84,12 +85,13 @@ def build_notification_email(
     form_url: str,
     stage: NotificationStage,
     extra_note: str = "",
+    schedule_label: str = "11:00 AM",
 ) -> tuple[str, str, str]:
     """Return (subject, plain_body, html_body) for an attendance email notification."""
     date_label = date_value.strip() or "Today"
 
     if stage == "ready":
-        subject = f"[10:30 AM] Attendance Ready ({date_label}) — Attach Geo Tag Photo & Submit"
+        subject = f"[{schedule_label}] Attendance Ready ({date_label}) — Attach Geo Tag Photo & Submit"
         lead = (
             f"Form 1 for {date_label} is pre-filled and waiting on your PC. "
             "Attach each Geo Tag Photo and click Submit (Person 2 opens automatically right after Person 1)."
@@ -98,9 +100,9 @@ def build_notification_email(
         subject = f"[Submitted] Internship Attendance Complete ({date_label})"
         lead = f"All enabled internship attendance forms for {date_label} were submitted."
     elif stage == "cloud_reminder":
-        subject = f"[10:30 AM Reminder] Internship Attendance ({date_label}) — Pre-filled Links"
+        subject = f"[{schedule_label} Reminder] Internship Attendance ({date_label}) — Pre-filled Links"
         lead = (
-            f"Daily 10:30 AM attendance reminder for {date_label}. "
+            f"Daily {schedule_label} attendance reminder for {date_label}. "
             "Use the 1-tap pre-filled links below on your phone or laptop, attach today's Geo Tag Photo, and submit."
         )
     else:
@@ -227,12 +229,14 @@ def send_gmail_notification(
             ),
         )
 
+    schedule_label = format_schedule_time_12h(config.notifications.schedule_time)
     subject, plain_body, html_body = build_notification_email(
         profiles=profiles,
         date_value=date_value,
         form_url=config.form_url,
         stage=stage,
         extra_note=extra_note,
+        schedule_label=schedule_label,
     )
 
     msg = EmailMessage()

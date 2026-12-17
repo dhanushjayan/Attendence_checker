@@ -36,6 +36,7 @@ from app.models import (
     RunResponse,
     RunStateSnapshot,
     build_prefilled_form_url,
+    format_schedule_time_12h,
     normalize_schedule_time,
     parse_reporting_time,
     resolve_date_value,
@@ -575,8 +576,10 @@ def test_dashboard_renders_without_js_errors_and_starts_sequential_run(tmp_path:
 
 
 def test_prefill_url_and_schedule_time_helpers() -> None:
-    assert normalize_schedule_time("10:30") == "10:30"
+    assert normalize_schedule_time("11:00") == "11:00"
     assert normalize_schedule_time("9:05") == "09:05"
+    assert format_schedule_time_12h("11:00") == "11:00 AM"
+    assert format_schedule_time_12h("14:30") == "2:30 PM"
     with pytest.raises(ValueError):
         normalize_schedule_time("25:00")
 
@@ -639,22 +642,22 @@ def test_gmail_notifier_and_env_storage(tmp_path: Path, monkeypatch: pytest.Monk
     assert "252410007.sclas@saveetha.com" in sent_messages[1][1]
 
     subj, plain, html_body = build_notification_email(
-        cfg.profiles, "17/12/2026", cfg.form_url, "ready"
+        cfg.profiles, "17/12/2026", cfg.form_url, "ready", schedule_label="11:00 AM"
     )
-    assert "10:30 AM" in subj
+    assert "11:00 AM" in subj
     assert "252410024" in plain
     assert "Open Pre-filled Form" in html_body
 
 
 def test_scheduler_launcher_and_schtasks_parser(tmp_path: Path) -> None:
-    bat = write_scheduled_launcher_script(launcher_path=tmp_path / "run_1030.bat", python_exe="python.exe")
+    bat = write_scheduled_launcher_script(launcher_path=tmp_path / "run_1100.bat", python_exe="python.exe")
     text = bat.read_text(encoding="utf-8")
     assert "cli.py" in text
     assert "--notify" in text
 
-    parsed = _parse_schtasks_list("TaskName: \\InternshipAttendanceDaily1030AM\nNext Run Time: 12/18/2026 10:30:00 AM\nStart Time: 10:30:00 AM\n")
-    assert parsed["start time"] == "10:30:00 AM"
-    assert "10:30:00" in parsed["next run time"]
+    parsed = _parse_schtasks_list("TaskName: \\InternshipAttendanceDaily\nNext Run Time: 17-12-2026 11:00:00\nStart Time: 11:00:00\n")
+    assert parsed["start time"] == "11:00:00"
+    assert "11:00:00" in parsed["next run time"]
 
 
 def test_github_pages_static_site_renders_without_errors() -> None:

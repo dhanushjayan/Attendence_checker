@@ -275,6 +275,15 @@ async function loadConfig() {
   renderProfiles();
 }
 
+function formatSchedule12h(hhmm) {
+  const m = String(hhmm || "11:00").match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return hhmm || "11:00 AM";
+  const h = parseInt(m[1], 10);
+  const per = h < 12 ? "AM" : "PM";
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `${h12}:${m[2]} ${per}`;
+}
+
 async function loadScheduleAndNotifications() {
   try {
     const [schedRes, notifRes] = await Promise.all([
@@ -283,10 +292,12 @@ async function loadScheduleAndNotifications() {
     ]);
     if (schedRes.ok) {
       const sched = await schedRes.json();
-      el("schedule-time").value = sched.schedule_time || "10:30";
+      const timeVal = sched.schedule_time || "11:00";
+      el("schedule-time").value = timeVal;
+      el("schedule-slot-badge").textContent = formatSchedule12h(timeVal);
       el("schedule-next-run").value = sched.next_run_time || (sched.installed ? "Scheduled" : "Not scheduled");
       el("schedule-badge").textContent = sched.installed
-        ? `Active @ ${sched.schedule_time}`
+        ? `Active @ ${formatSchedule12h(timeVal)}`
         : sched.supported
           ? "Not scheduled"
           : "Windows only";
@@ -545,7 +556,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   });
 
   el("install-schedule-btn").addEventListener("click", async () => {
-    const schedule_time = el("schedule-time").value.trim() || "10:30";
+    const schedule_time = el("schedule-time").value.trim() || "11:00";
     const res = await fetch("/api/schedule", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -580,7 +591,7 @@ document.addEventListener("DOMContentLoaded", async () => {
         .map((s) => s.trim())
         .filter(Boolean),
       enabled: true,
-      schedule_time: el("schedule-time").value.trim() || "10:30",
+      schedule_time: el("schedule-time").value.trim() || "11:00",
     };
     const res = await fetch("/api/notifications", {
       method: "PUT",

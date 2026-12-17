@@ -105,10 +105,10 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--install-schedule",
         nargs="?",
-        const="10:30",
+        const="11:00",
         default=None,
         metavar="HH:MM",
-        help="Install daily Windows Task Scheduler job (default 10:30).",
+        help="Install daily Windows Task Scheduler job (default 11:00).",
     )
     parser.add_argument(
         "--remove-schedule",

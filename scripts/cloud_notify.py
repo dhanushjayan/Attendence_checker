@@ -13,7 +13,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from app.config_store import ConfigStore
-from app.models import resolve_date_value
+from app.models import format_schedule_time_12h, resolve_date_value
 from app.notifier import send_gmail_notification
 
 
@@ -28,13 +28,14 @@ def main() -> int:
         print("No enabled intern profiles in data/config.json; skipping alert.")
         return 0
 
+    sched_label = format_schedule_time_12h(cfg.notifications.schedule_time)
     result = send_gmail_notification(
         config=cfg,
         profiles=profiles,
         date_value=date_value,
         stage="cloud_reminder",
         extra_note=(
-            "Sent by GitHub Actions daily 10:30 AM IST schedule. "
+            f"Sent by GitHub Actions daily {sched_label} IST schedule. "
             "Open each link one-by-one (submit Dhanush H first, then open Vishal R) so Google Forms never asks to update progress."
         ),
     )

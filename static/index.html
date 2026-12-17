@@ -125,18 +125,18 @@
         <article class="automation-card">
           <div class="card-head">
             <div class="card-title-wrap">
-              <span class="slot-badge">10:30 AM</span>
+              <span class="slot-badge" id="schedule-slot-badge">11:00 AM</span>
               <strong>Windows Daily Auto-Fill Schedule</strong>
             </div>
             <span class="meta-tag" id="schedule-badge">Checking...</span>
           </div>
           <p class="muted" id="schedule-desc">
-            Runs every day at 10:30 AM sharp on your PC using Chrome, opens &amp; fills Person 1, sends a Gmail alert, and opens Person 2 right after Submit.
+            Runs every day at 11:00 AM sharp on your PC using Chrome, opens &amp; fills Person 1, sends a Gmail alert, and opens Person 2 right after Submit.
           </p>
           <div class="fields-two-col">
             <div class="field-row">
               <label for="schedule-time">Daily Time (24h HH:MM)</label>
-              <input type="text" id="schedule-time" class="mono-input" value="10:30" />
+              <input type="text" id="schedule-time" class="mono-input" value="11:00" />
             </div>
             <div class="field-row">
               <label>Next Run</label>
@@ -145,7 +145,7 @@
           </div>
           <div class="card-actions-row">
             <button type="button" class="btn-secondary" id="install-schedule-btn">
-              Enable 10:30 AM Schedule
+              Enable Daily Schedule
             </button>
             <button type="button" class="btn-danger-ghost" id="remove-schedule-btn">
               Disable Schedule
@@ -230,7 +230,7 @@
               Reset to Defaults
             </button>
             <span class="muted">
-              GitHub Actions workflow runs at 10:30 AM IST (05:00 UTC) using repository secrets SMTP_EMAIL and SMTP_APP_PASSWORD; static mobile launcher lives in docs/.
+              GitHub Actions workflow runs at 11:00 AM IST (05:30 UTC) using repository secrets SMTP_EMAIL and SMTP_APP_PASSWORD; static mobile launcher lives in docs/.
             </span>
           </div>
         </div>

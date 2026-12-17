@@ -51,7 +51,7 @@ class NotificationSettings(BaseModel):
         ]
     )
     mobile_numbers: list[str] = Field(default_factory=lambda: ["7603934793", "7200702655"])
-    schedule_time: str = "10:30"
+    schedule_time: str = "11:00"
     timezone: str = "Asia/Kolkata"
 
     @field_validator("schedule_time")
@@ -178,7 +178,7 @@ class NotificationCredentialsPayload(BaseModel):
     recipients: list[str] = Field(default_factory=list)
     mobile_numbers: list[str] = Field(default_factory=list)
     enabled: bool = True
-    schedule_time: str = "10:30"
+    schedule_time: str = "11:00"
 
 
 class WindowsScheduleStatus(BaseModel):
@@ -203,15 +203,25 @@ _HHMM_24_PATTERN = re.compile(r"^\s*(\d{1,2}):(\d{2})\s*$")
 
 
 def normalize_schedule_time(raw: str) -> str:
-    """Validate and normalize 24-hour HH:MM schedule strings (e.g. '10:30')."""
+    """Validate and normalize 24-hour HH:MM schedule strings (e.g. '11:00')."""
     match = _HHMM_24_PATTERN.match(raw or "")
     if not match:
-        raise ValueError(f"Schedule time must be 24-hour HH:MM (e.g. '10:30'): {raw!r}")
+        raise ValueError(f"Schedule time must be 24-hour HH:MM (e.g. '11:00'): {raw!r}")
     hour = int(match.group(1))
     minute = int(match.group(2))
     if not (0 <= hour <= 23 and 0 <= minute <= 59):
         raise ValueError(f"Schedule time out of range: {raw!r}")
     return f"{hour:02d}:{minute:02d}"
+
+
+def format_schedule_time_12h(hhmm: str) -> str:
+    """Format 24-hour HH:MM (e.g. '11:00', '14:30') into '11:00 AM' / '2:30 PM'."""
+    normalized = normalize_schedule_time(hhmm)
+    hour_s, min_s = normalized.split(":")
+    hour = int(hour_s)
+    period = "AM" if hour < 12 else "PM"
+    hour12 = 12 if hour % 12 == 0 else hour % 12
+    return f"{hour12}:{min_s} {period}"
 
 
 def parse_reporting_time(raw: str) -> tuple[str, str, Literal["AM", "PM"]]:
