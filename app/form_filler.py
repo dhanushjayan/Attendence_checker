@@ -556,9 +556,18 @@ async def _connect_browser_with_fallback(
     pw,
     browser_mode: BrowserMode,
     chrome_path: str,
-    cdp_timeout_ms: float = 7000,
+    cdp_timeout_ms: float = 4000,
 ) -> tuple[Browser, str]:
-    """Connect to Running Chrome if responsive, falling back to Dedicated Chrome in auto mode."""
+    """Connect to active Dedicated Chrome or Running Chrome, with automatic Dedicated fallback."""
+    if browser_mode == "auto":
+        active_dedicated = await asyncio.to_thread(resolve_cdp_endpoint, DEDICATED_PROFILE_DIR)
+        if active_dedicated:
+            try:
+                browser = await pw.chromium.connect_over_cdp(active_dedicated, timeout=6000)
+                return browser, "Dedicated App Chrome"
+            except Exception:
+                pass
+
     running_endpoint = (
         await asyncio.to_thread(
             resolve_cdp_endpoint, get_running_chrome_user_data_dir(), 9222
@@ -684,6 +693,19 @@ async def _run_simultaneous_isolated_profiles(
     )
 
 
+def _find_reusable_form_page(context: BrowserContext, form_url: str) -> Page | None:
+    """Find an already-open unsubmitted tab for this form so we can fill it in place."""
+    form_key = extract_form_key(form_url)
+    for page in context.pages:
+        try:
+            url = page.url or ""
+        except Exception:
+            continue
+        if _page_matches_form(url, form_key) and "/formresponse" not in url.lower():
+            return page
+    return None
+
+
 async def run_sequential_in_context(
     context: BrowserContext,
     profiles: list[PersonProfile],
@@ -731,10 +753,10 @@ async def run_sequential_in_context(
 
     _emit()
 
+    active_page: Page | None = _find_reusable_form_page(context, form_url) if cleanup_stale else None
     if cleanup_stale:
-        await cleanup_stale_form_tabs(context, form_url)
+        await cleanup_stale_form_tabs(context, form_url, keep_page=active_page)
 
-    active_page: Page | None = None
     dialog_guard = None
 
     for idx, profile in enumerate(profiles):
@@ -751,8 +773,8 @@ async def run_sequential_in_context(
         snapshot.summary = f"Opening & filling Form {idx + 1} of {len(profiles)}: {profile.name}..."
         _emit()
 
-        # Reuse the same single tab after submission (or open a fresh one for idx == 0)
-        # so strictly one form tab exists in this Google account.
+        # Reuse the same single tab (or the one already open on the form) so strictly one tab exists.
+        need_nav = True
         if active_page is None or active_page.is_closed():
             active_page = await context.new_page()
         else:
@@ -762,8 +784,16 @@ async def run_sequential_in_context(
                 except Exception:
                     pass
                 dialog_guard = None
+            # For Form 1 (idx == 0), if the user already signed in and opened the form, fill it directly without reloading!
+            if idx == 0 and _page_matches_form(active_page.url or "", extract_form_key(form_url)):
+                try:
+                    if await active_page.locator('div[role="listitem"]').count() > 0:
+                        need_nav = False
+                except Exception:
+                    need_nav = True
 
-        await active_page.goto(form_url, wait_until="domcontentloaded", timeout=30000)
+        if need_nav:
+            await active_page.goto(form_url, wait_until="domcontentloaded", timeout=30000)
         try:
             await active_page.bring_to_front()
         except Exception:
@@ -778,6 +808,49 @@ async def run_sequential_in_context(
             settle_ms=500,
             keep_dialog_guard=True,
         )
+
+        # If Google Sign-In appeared, wait cleanly for the user to finish signing in and auto-fill immediately!
+        if result.status == "needs_login":
+            snapshot.results[idx] = result
+            snapshot.state = "needs_login"
+            snapshot.summary = (
+                "Sign into Google in the opened Chrome window — "
+                "your form will auto-fill as soon as the form loads!"
+            )
+            _emit()
+            if initial_ready_event and not initial_ready_event.is_set():
+                initial_ready_event.set()
+
+            login_deadline = asyncio.get_event_loop().time() + 300.0
+            while asyncio.get_event_loop().time() < login_deadline:
+                if cancel_event and cancel_event.is_set():
+                    snapshot.state = "cancelled"
+                    snapshot.summary = "Watch stopped while waiting for Google Sign-In."
+                    _emit()
+                    return snapshot
+                if active_page.is_closed():
+                    snapshot.state = "cancelled"
+                    snapshot.summary = "Chrome window was closed before sign-in completed."
+                    _emit()
+                    return snapshot
+                try:
+                    current_url = active_page.url or ""
+                    has_questions = await active_page.locator('div[role="listitem"]').count() > 0
+                    if not _is_google_login_url(current_url) and has_questions:
+                        result = await fill_single_form_page(
+                            active_page,
+                            profile,
+                            date_value,
+                            form_url,
+                            already_navigated=True,
+                            settle_ms=500,
+                            keep_dialog_guard=True,
+                        )
+                        break
+                except Exception:
+                    pass
+                await asyncio.sleep(poll_interval_s)
+
         # Re-bind a clean guard for the waiting window if needed.
         dialog_guard = _attach_beforeunload_guard(active_page)
 

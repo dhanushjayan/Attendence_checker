@@ -379,7 +379,7 @@ function stopPolling() {
 }
 
 function isRunActive(snapshot) {
-  return ["starting", "waiting_for_submit", "advancing"].includes(snapshot.state);
+  return ["starting", "waiting_for_submit", "advancing", "needs_login"].includes(snapshot.state);
 }
 
 function renderRunSnapshot(snapshot) {

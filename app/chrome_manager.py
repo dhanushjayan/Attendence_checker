@@ -19,6 +19,8 @@ from app.models import ChromeStatusResponse
 
 DEDICATED_PROFILE_DIR = DATA_DIR / "chrome_profile"
 EXTRA_PROFILES_DIR = DATA_DIR / "chrome_profiles"
+_CDP_PORT_FILE = ".cdp_port"
+_REMOTE_PORT_RE = re.compile(r"--remote-debugging-port=(\d+)")
 
 
 def get_profile_chrome_dir(profile_id: str, index: int) -> Path:
@@ -85,6 +87,55 @@ def read_devtools_active_port(user_data_dir: Path) -> tuple[int, str] | None:
         return None
 
 
+def _read_saved_cdp_port(user_data_dir: Path) -> int | None:
+    """Read our persisted .cdp_port hint if present."""
+    port_file = user_data_dir / _CDP_PORT_FILE
+    if not port_file.is_file():
+        return None
+    try:
+        val = int(port_file.read_text(encoding="utf-8").strip())
+        return val if 1 <= val <= 65535 else None
+    except (OSError, ValueError):
+        return None
+
+
+def _write_saved_cdp_port(user_data_dir: Path, port: int) -> None:
+    """Persist the debugging port launched for a dedicated Chrome profile."""
+    try:
+        (user_data_dir / _CDP_PORT_FILE).write_text(str(port), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _find_running_port_for_profile(user_data_dir: Path) -> int | None:
+    """Inspect running chrome.exe command lines on Windows to recover an open dedicated port."""
+    if os.name != "nt":
+        return None
+    norm_dir = str(user_data_dir).lower()
+    try:
+        proc = subprocess.run(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-Command",
+                "Get-CimInstance Win32_Process -Filter \"Name = 'chrome.exe'\" | Select-Object -ExpandProperty CommandLine",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+        for line in (proc.stdout or "").splitlines():
+            if norm_dir not in line.lower():
+                continue
+            m = _REMOTE_PORT_RE.search(line)
+            if m:
+                return int(m.group(1))
+    except Exception:
+        pass
+    return None
+
+
 def _is_tcp_open(host: str, port: int, timeout: float = 0.4) -> bool:
     """Check whether a local TCP port is actively accepting connections."""
     try:
@@ -119,11 +170,29 @@ def resolve_cdp_endpoint(user_data_dir: Path, fallback_port: int | None = None) 
         if _is_tcp_open("127.0.0.1", port):
             return f"ws://127.0.0.1:{port}{ws_path}"
 
-    if fallback_port and _is_tcp_open("127.0.0.1", fallback_port):
-        ws_from_http = _probe_cdp_http(fallback_port)
-        if ws_from_http:
-            return ws_from_http
-        return f"http://127.0.0.1:{fallback_port}"
+    candidate_ports: list[int] = []
+    saved_port = _read_saved_cdp_port(user_data_dir)
+    if saved_port:
+        candidate_ports.append(saved_port)
+    if fallback_port and fallback_port not in candidate_ports:
+        candidate_ports.append(fallback_port)
+
+    for candidate in candidate_ports:
+        if _is_tcp_open("127.0.0.1", candidate):
+            ws_from_http = _probe_cdp_http(candidate)
+            if ws_from_http:
+                return ws_from_http
+            return f"http://127.0.0.1:{candidate}"
+
+    # Last-resort recovery if Chrome 158 didn't write DevToolsActivePort and .cdp_port wasn't saved.
+    if fallback_port is None and (user_data_dir / "lockfile").exists():
+        process_port = _find_running_port_for_profile(user_data_dir)
+        if process_port and _is_tcp_open("127.0.0.1", process_port):
+            _write_saved_cdp_port(user_data_dir, process_port)
+            ws_from_http = _probe_cdp_http(process_port)
+            if ws_from_http:
+                return ws_from_http
+            return f"http://127.0.0.1:{process_port}"
 
     return None
 
@@ -147,6 +216,7 @@ def launch_dedicated_chrome(
 
     profile_dir.mkdir(parents=True, exist_ok=True)
     port = _pick_free_port()
+    _write_saved_cdp_port(profile_dir, port)
 
     cmd = [
         chrome_executable,
@@ -194,7 +264,6 @@ def get_chrome_status(custom_chrome_path: str = "") -> ChromeStatusResponse:
     running_endpoint = resolve_cdp_endpoint(running_dir, fallback_port=9222)
 
     dedicated_endpoint = resolve_cdp_endpoint(DEDICATED_PROFILE_DIR)
-    # Chrome creates Cookies / Preferences files inside Default once a user signs in / browses.
     dedicated_signed_in_hint = (DEDICATED_PROFILE_DIR / "Default" / "Preferences").is_file()
 
     return ChromeStatusResponse(

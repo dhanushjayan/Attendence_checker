@@ -130,29 +130,42 @@ def install_windows_schedule(
             pass
 
     launcher = write_scheduled_launcher_script()
-    cmd = [
-        "schtasks.exe",
-        "/Create",
-        "/TN",
-        task_name,
-        "/TR",
-        f'"{launcher}"',
-        "/SC",
-        "DAILY",
-        "/ST",
-        normalized,
-        "/F",
-    ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    ps_script = (
+        f'$action = New-ScheduledTaskAction -Execute "{launcher}" -WorkingDirectory "{BASE_DIR}"; '
+        f'$trigger = New-ScheduledTaskTrigger -Daily -At "{normalized}"; '
+        "$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable; "
+        f'Register-ScheduledTask -TaskName "{task_name}" -Action $action -Trigger $trigger -Settings $settings -Force | Out-Null'
+    )
+    proc = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-Command", ps_script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     if proc.returncode != 0:
-        err = (proc.stderr or proc.stdout or "Unknown schtasks error").strip()
-        return WindowsScheduleStatus(
-            supported=True,
-            task_name=task_name,
-            installed=False,
-            schedule_time=normalized,
-            message=f"Failed to register Windows schedule: {err}",
-        )
+        cmd = [
+            "schtasks.exe",
+            "/Create",
+            "/TN",
+            task_name,
+            "/TR",
+            f'"{launcher}"',
+            "/SC",
+            "DAILY",
+            "/ST",
+            normalized,
+            "/F",
+        ]
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if proc.returncode != 0:
+            err = (proc.stderr or proc.stdout or "Unknown scheduler error").strip()
+            return WindowsScheduleStatus(
+                supported=True,
+                task_name=task_name,
+                installed=False,
+                schedule_time=normalized,
+                message=f"Failed to register Windows schedule: {err}",
+            )
 
     return get_windows_schedule_status(task_name=task_name, fallback_time=normalized)
 

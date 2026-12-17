@@ -415,9 +415,11 @@ def test_sequential_flow_cleans_stale_tabs_and_auto_advances_on_submit() -> None
             try:
                 context = await browser.new_context()
 
-                # Create two stale tabs: one empty duplicate (should be closed), one with an attached photo (preserved).
+                # Create duplicate tabs: stale duplicates should be cleaned up while photo_tab is preserved.
                 stale_empty = await context.new_page()
                 await stale_empty.goto(mock_url, wait_until="domcontentloaded")
+                stale_duplicate = await context.new_page()
+                await stale_duplicate.goto(mock_url, wait_until="domcontentloaded")
 
                 photo_tab = await context.new_page()
                 await photo_tab.goto(mock_url, wait_until="domcontentloaded")
@@ -453,7 +455,7 @@ def test_sequential_flow_cleans_stale_tabs_and_auto_advances_on_submit() -> None
                 )
 
                 await asyncio.wait_for(person1_ready.wait(), timeout=15.0)
-                assert stale_empty.is_closed() is True
+                assert stale_duplicate.is_closed() is True
                 assert photo_tab.is_closed() is False
 
                 # Find the active Form 1 page and verify Dhanush H is filled without submitting.
@@ -675,7 +677,15 @@ def test_cdp_connect_falls_back_to_dedicated_in_auto_mode(monkeypatch: pytest.Mo
     class FakePW:
         chromium = FakeChromium()
 
-    monkeypatch.setattr(ff, "resolve_cdp_endpoint", lambda *args, **kwargs: "ws://127.0.0.1:9222/devtools/browser/test")
+    monkeypatch.setattr(
+        ff,
+        "resolve_cdp_endpoint",
+        lambda user_dir, *args, **kwargs: (
+            None
+            if user_dir == ff.DEDICATED_PROFILE_DIR
+            else "ws://127.0.0.1:9222/devtools/browser/test"
+        ),
+    )
     monkeypatch.setattr(ff, "find_chrome_executable", lambda *args, **kwargs: "chrome.exe")
     monkeypatch.setattr(ff, "launch_dedicated_chrome", lambda *args, **kwargs: "ws://127.0.0.1:54321/devtools/browser/dedicated")
 
@@ -686,6 +696,17 @@ def test_cdp_connect_falls_back_to_dedicated_in_auto_mode(monkeypatch: pytest.Mo
 
     with pytest.raises(RuntimeError, match="Allow remote debugging"):
         asyncio.run(ff._connect_browser_with_fallback(FakePW(), "running", ""))
+
+
+def test_saved_cdp_port_recovery(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import app.chrome_manager as cm
+
+    cm._write_saved_cdp_port(tmp_path, 61089)
+    assert cm._read_saved_cdp_port(tmp_path) == 61089
+
+    monkeypatch.setattr(cm, "_is_tcp_open", lambda host, port, timeout=0.4: port == 61089)
+    monkeypatch.setattr(cm, "_probe_cdp_http", lambda port, timeout=0.6: f"ws://127.0.0.1:{port}/devtools/browser/xyz")
+    assert cm.resolve_cdp_endpoint(tmp_path) == "ws://127.0.0.1:61089/devtools/browser/xyz"
 
 
 def test_github_pages_static_site_renders_without_errors() -> None:
