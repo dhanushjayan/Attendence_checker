@@ -30,6 +30,7 @@ from app.chrome_manager import (
     launch_dedicated_chrome,
     resolve_cdp_endpoint,
 )
+from app.config_store import BASE_DIR
 from app.models import (
     AppConfig,
     BrowserMode,
@@ -66,6 +67,79 @@ FORM_FIELDS: tuple[FormFieldSpec, ...] = (
 )
 
 _FORM_ID_RE = re.compile(r"/forms/(?:u/\d+/)?d/(?:e/)?([^/?#]+)")
+_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif"}
+
+
+def resolve_latest_photo(photo_folder: str) -> Path | None:
+    """Resolve an image file path or pick the newest image inside a configured folder."""
+    raw_text = (photo_folder or "").strip()
+    if not raw_text:
+        return None
+    candidate = Path(raw_text).expanduser()
+    if not candidate.is_absolute():
+        candidate = BASE_DIR / candidate
+
+    if candidate.is_file() and candidate.suffix.lower() in _IMAGE_EXTENSIONS:
+        return candidate
+    if candidate.is_dir():
+        images = [
+            item
+            for item in candidate.iterdir()
+            if item.is_file() and item.suffix.lower() in _IMAGE_EXTENSIONS
+        ]
+        if images:
+            return max(images, key=lambda p: (p.stat().st_mtime, p.name))
+    return None
+
+
+async def _upload_geo_tag_photo(page: Page, photo_path: Path) -> tuple[str, bool]:
+    """Attach a Geo Tag Photo through Google Forms' Picker modal without submitting."""
+    selected_list = page.locator('div[role="list"][aria-label="Selected files"]').first
+    if await selected_list.count() > 0 and await selected_list.locator("> *").count() > 0:
+        existing_raw = (await selected_list.inner_text()).strip()
+        existing_name = existing_raw.splitlines()[0].strip() if existing_raw else ""
+        if existing_name:
+            return existing_name, photo_path.name.lower() in existing_name.lower()
+
+    add_btn = page.locator('div[role="button"][aria-label="Add file"]').first
+    if await add_btn.count() == 0:
+        return "Add file button not found", False
+
+    await add_btn.click()
+
+    file_input: Locator | None = None
+    for _ in range(40):
+        for frame in page.frames:
+            frame_url = (frame.url or "").lower()
+            if "picker" in frame_url:
+                loc = frame.locator('input[type="file"]')
+                if await loc.count() > 0:
+                    file_input = loc.first
+                    break
+        if file_input is not None:
+            break
+        inline_input = page.locator('input[type="file"]')
+        if await inline_input.count() > 0:
+            file_input = inline_input.first
+            break
+        await page.wait_for_timeout(200)
+
+    if file_input is None:
+        return "Upload picker file input did not appear", False
+
+    await file_input.wait_for(state="attached", timeout=10000)
+    await file_input.set_input_files(str(photo_path))
+
+    for _ in range(80):
+        if await selected_list.count() > 0 and await selected_list.locator("> *").count() > 0:
+            raw = (await selected_list.inner_text()).strip()
+            uploaded_name = raw.splitlines()[0].strip() if raw else ""
+            return uploaded_name, (
+                bool(uploaded_name) and photo_path.name.lower() in uploaded_name.lower()
+            )
+        await page.wait_for_timeout(250)
+
+    return "Timed out waiting for uploaded file confirmation", False
 
 
 def extract_form_key(form_url: str) -> str:
@@ -395,10 +469,33 @@ async def fill_single_form_page(
                 )
             )
 
-        # Scroll smoothly to the Geo Tag Photo upload section for easy review; NEVER click Submit.
+        # Scroll smoothly to the Geo Tag Photo upload section and auto-attach if configured; NEVER click Submit.
         upload_section = page.locator('div[role="listitem"]:has([aria-label="Add file"])')
         if await upload_section.count() > 0:
             await upload_section.first.scroll_into_view_if_needed()
+
+        photo_path = resolve_latest_photo(profile.photo_folder)
+        if photo_path is not None:
+            uploaded_name, photo_ok = await _upload_geo_tag_photo(page, photo_path)
+            checks.append(
+                FieldVerification(
+                    field_key="geo_tag_photo",
+                    label="Upload Geo Tag Photo",
+                    expected=photo_path.name,
+                    actual=uploaded_name,
+                    ok=photo_ok,
+                )
+            )
+        elif profile.photo_folder.strip():
+            checks.append(
+                FieldVerification(
+                    field_key="geo_tag_photo",
+                    label="Upload Geo Tag Photo",
+                    expected=f"image in {profile.photo_folder.strip()}",
+                    actual="No image file found",
+                    ok=False,
+                )
+            )
 
         await page.wait_for_timeout(600)
         if await _has_draft_error(page):
@@ -411,8 +508,13 @@ async def fill_single_form_page(
             if draft_warning_seen
             else ""
         )
+        ready_suffix = (
+            "All fields & Geo Tag Photo attached. Review and click Submit."
+            if photo_path is not None
+            else f"All {len(checks)} fields filled & verified. Attach Geo Tag Photo & click Submit."
+        )
         msg = (
-            f"All {len(checks)} fields filled & verified. Attach Geo Tag Photo & click Submit.{missing_date_note}{draft_note}"
+            f"{ready_suffix}{missing_date_note}{draft_note}"
             if all_ok
             else "Some fields failed verification — check highlighted values before submitting."
         )

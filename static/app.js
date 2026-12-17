@@ -197,6 +197,11 @@ function renderProfiles() {
           <input type="text" class="mono-input" data-field="supervisor_contact" value="${escapeHtml(profile.supervisor_contact)}" />
         </div>
       </div>
+
+      <div class="field-row">
+        <label>Geo Tag Photo Folder / File (auto-uploads newest image)</label>
+        <input type="text" class="mono-input" data-field="photo_folder" placeholder="e.g. assets/dhanush" value="${escapeHtml(profile.photo_folder || "")}" />
+      </div>
     `;
 
     card.querySelectorAll("input").forEach((input) => {

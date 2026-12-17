@@ -26,6 +26,7 @@ from app.form_filler import (
     cleanup_stale_form_tabs,
     extract_form_key,
     fill_single_form_page,
+    resolve_latest_photo,
     run_sequential_in_context,
 )
 from app.main import create_app
@@ -360,7 +361,8 @@ def test_playwright_fills_hidden_inputs_and_never_submits() -> None:
 
     async def _run() -> None:
         cfg = build_default_config()
-        p1, p2 = cfg.profiles[0], cfg.profiles[1].model_copy(update={"reporting_time": "2:15 PM"})
+        p1 = cfg.profiles[0].model_copy(update={"photo_folder": ""})
+        p2 = cfg.profiles[1].model_copy(update={"reporting_time": "2:15 PM", "photo_folder": ""})
 
         async with async_playwright() as pw:
             browser = await pw.chromium.launch(headless=True)
@@ -408,7 +410,8 @@ def test_sequential_flow_cleans_stale_tabs_and_auto_advances_on_submit() -> None
 
     async def _run() -> None:
         cfg = build_default_config()
-        p1, p2 = cfg.profiles[0], cfg.profiles[1]
+        p1 = cfg.profiles[0].model_copy(update={"photo_folder": ""})
+        p2 = cfg.profiles[1].model_copy(update={"photo_folder": ""})
 
         async with async_playwright() as pw:
             browser = await pw.chromium.launch(headless=True)
@@ -707,6 +710,97 @@ def test_saved_cdp_port_recovery(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(cm, "_is_tcp_open", lambda host, port, timeout=0.4: port == 61089)
     monkeypatch.setattr(cm, "_probe_cdp_http", lambda port, timeout=0.6: f"ws://127.0.0.1:{port}/devtools/browser/xyz")
     assert cm.resolve_cdp_endpoint(tmp_path) == "ws://127.0.0.1:61089/devtools/browser/xyz"
+
+
+def test_resolve_latest_photo_and_picker_iframe_upload(tmp_path: Path) -> None:
+    photo_dir = tmp_path / "photos"
+    photo_dir.mkdir()
+    older = photo_dir / "old.jpg"
+    newer = photo_dir / "latest.jpeg"
+    older.write_bytes(b"old")
+    newer.write_bytes(b"new")
+    import os
+
+    os.utime(older, (1000, 1000))
+    os.utime(newer, (2000, 2000))
+    assert resolve_latest_photo(str(photo_dir)) == newer
+    assert resolve_latest_photo(str(older)) == older
+    assert resolve_latest_photo(str(tmp_path / "missing")) is None
+
+    picker_html = """<!doctype html><html><body>
+      <input type="file" id="picker-file" />
+      <script>
+        document.getElementById('picker-file').addEventListener('change', function (e) {
+          var name = e.target.files[0].name;
+          window.parent.postMessage({ uploaded: name }, '*');
+        });
+      </script>
+    </body></html>"""
+
+    form_with_picker = MOCK_GOOGLE_FORM_HTML.replace(
+        "</body>",
+        """<script>
+          document.querySelector('[aria-label="Add file"]').addEventListener('click', function () {
+            if (document.getElementById('mock-picker')) return;
+            var ifr = document.createElement('iframe');
+            ifr.id = 'mock-picker';
+            ifr.src = '/picker';
+            document.body.appendChild(ifr);
+          });
+          window.addEventListener('message', function (ev) {
+            if (ev.data && ev.data.uploaded) {
+              var list = document.querySelector('[role="list"][aria-label="Selected files"]');
+              var item = document.createElement('div');
+              item.textContent = ev.data.uploaded;
+              list.appendChild(item);
+            }
+          });
+        </script></body>""",
+    )
+
+    class PickerHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            body = (picker_html if self.path.startswith("/picker") else form_with_picker).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args) -> None:  # pragma: no cover
+            return
+
+    class QuietTCPServer(socketserver.TCPServer):
+        allow_reuse_address = True
+
+    httpd = QuietTCPServer(("127.0.0.1", 0), PickerHandler)
+    port = httpd.server_address[1]
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    mock_url = f"http://127.0.0.1:{port}{MOCK_FORM_PATH}"
+
+    async def _run() -> None:
+        cfg = build_default_config()
+        profile = cfg.profiles[0].model_copy(update={"photo_folder": str(photo_dir)})
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(headless=True)
+            try:
+                page = await browser.new_page()
+                res = await fill_single_form_page(page, profile, "17/12/2026", mock_url)
+                assert res.status == "filled"
+                assert res.submitted is False
+                photo_check = next(f for f in res.fields if f.field_key == "geo_tag_photo")
+                assert photo_check.ok is True
+                assert photo_check.actual == "latest.jpeg"
+                assert await page.evaluate("() => window.__submitted") is False
+            finally:
+                await browser.close()
+
+    try:
+        asyncio.run(_run())
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
 
 
 def test_github_pages_static_site_renders_without_errors() -> None:

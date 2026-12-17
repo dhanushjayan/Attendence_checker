@@ -43,6 +43,7 @@ def build_default_config() -> AppConfig:
                 designation="AI/ML Intern",
                 supervisor_name="Suganya",
                 supervisor_contact="+ 91 95516 06253",
+                photo_folder="assets/dhanush",
             ),
             PersonProfile(
                 id="person-2",
@@ -54,6 +55,7 @@ def build_default_config() -> AppConfig:
                 designation="UI/UX Design Intern",
                 supervisor_name="Suganya",
                 supervisor_contact="+ 91 95516 06253",
+                photo_folder="assets/vishal",
             ),
         ],
     )

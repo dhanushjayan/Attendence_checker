@@ -35,7 +35,7 @@
       "designation": "AI/ML Intern",
       "supervisor_name": "Suganya",
       "supervisor_contact": "+ 91 95516 06253",
-      "photo_folder": ""
+      "photo_folder": "assets/dhanush"
     },
     {
       "id": "person-2",
@@ -47,7 +47,7 @@
       "designation": "UI/UX Design Intern",
       "supervisor_name": "Suganya",
       "supervisor_contact": "+ 91 95516 06253",
-      "photo_folder": ""
+      "photo_folder": "assets/vishal"
     }
   ]
 }
