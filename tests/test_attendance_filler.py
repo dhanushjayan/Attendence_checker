@@ -1103,3 +1103,32 @@ def test_email_approval_button_submits_both_forms_with_photos_sequentially(tmp_p
         uv_thread.join(timeout=3)
         httpd.shutdown()
         httpd.server_close()
+
+
+def test_is_form_submitted_requires_confirmation_not_just_url() -> None:
+    from app.form_filler import is_form_submitted
+
+    async def _run() -> None:
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(headless=True)
+            try:
+                page = await browser.new_page()
+                await page.route(
+                    "https://example.test/formResponse",
+                    lambda route: route.fulfill(
+                        status=200,
+                        content_type="text/html",
+                        body='<div role="listitem">Error</div>',
+                    ),
+                )
+                await page.goto("https://example.test/formResponse", wait_until="domcontentloaded")
+                assert await is_form_submitted(page) is False
+
+                await page.set_content(
+                    '<div class="freebirdFormviewerViewResponseConfirmationMessage">Your response has been recorded.</div>'
+                )
+                assert await is_form_submitted(page) is True
+            finally:
+                await browser.close()
+
+    asyncio.run(_run())

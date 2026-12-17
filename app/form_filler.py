@@ -166,12 +166,8 @@ def _is_google_login_url(url: str) -> bool:
 
 
 async def is_form_submitted(page: Page) -> bool:
-    """Detect whether the user has submitted the Google Form."""
+    """Detect whether Google Forms actually rendered the submission confirmation screen."""
     try:
-        url = (page.url or "").lower()
-        if "/formresponse" in url:
-            return True
-
         return await page.evaluate(
             """() => {
                 if (window.__submitted === true) return true;
