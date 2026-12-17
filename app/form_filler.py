@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import secrets
 import sys
 import uuid
 from dataclasses import dataclass
@@ -808,6 +809,34 @@ def _find_reusable_form_page(context: BrowserContext, form_url: str) -> Page | N
     return None
 
 
+async def submit_form_page(page: Page, timeout_s: float = 20.0) -> bool:
+    """Click the form Submit button and verify Google Forms records the submission."""
+    candidates = (
+        page.get_by_role("button", name="Submit", exact=True),
+        page.locator('[role="button"][jsname="M2UYVd"]'),
+        page.locator('button[type="submit"]'),
+    )
+    submit_btn: Locator | None = None
+    for loc in candidates:
+        if await loc.count() > 0 and await loc.first.is_visible():
+            submit_btn = loc.first
+            break
+
+    if submit_btn is None:
+        raise RuntimeError("Could not locate the Submit button on the Google Form.")
+
+    await submit_btn.scroll_into_view_if_needed()
+    await submit_btn.click()
+
+    deadline = asyncio.get_event_loop().time() + timeout_s
+    while asyncio.get_event_loop().time() < deadline:
+        if await is_form_submitted(page):
+            return True
+        await asyncio.sleep(0.25)
+
+    return False
+
+
 async def run_sequential_in_context(
     context: BrowserContext,
     profiles: list[PersonProfile],
@@ -816,6 +845,8 @@ async def run_sequential_in_context(
     on_update: Callable[[RunStateSnapshot], None] | None = None,
     advance_event: asyncio.Event | None = None,
     cancel_event: asyncio.Event | None = None,
+    approve_event: asyncio.Event | None = None,
+    approval_url: str = "",
     poll_interval_s: float = 0.75,
     mode_label: str = "Running Chrome (CDP)",
     layout: WindowLayout = "side_by_side",
@@ -974,31 +1005,76 @@ async def run_sequential_in_context(
                 initial_ready_event.set()
             return snapshot
 
+        snapshot.approval_url = approval_url if approve_event is not None else ""
+
+        if approve_event is not None and approve_event.is_set():
+            snapshot.state = "submitting"
+            snapshot.summary = f"Submitting Form {idx + 1}/{len(profiles)} ({profile.name})..."
+            _emit()
+            ok_sub = await submit_form_page(active_page)
+            if not ok_sub:
+                snapshot.state = "error"
+                snapshot.summary = f"Clicked Submit on {profile.name}, but confirmation was not detected. Check Chrome."
+                _emit()
+                if initial_ready_event and not initial_ready_event.is_set():
+                    initial_ready_event.set()
+                return snapshot
+            snapshot.results[idx].status = "submitted"
+            snapshot.results[idx].submitted = True
+            snapshot.results[idx].page_url = active_page.url
+            snapshot.results[idx].message = "Submitted automatically after Gmail approval."
+            _emit()
+            continue
+
         remaining = len(profiles) - (idx + 1)
-        if remaining > 0:
-            next_name = profiles[idx + 1].name
+        if approve_event is not None:
+            snapshot.state = "waiting_for_email_approval"
             snapshot.summary = (
-                f"Form {idx + 1}/{len(profiles)} ({profile.name}) filled & verified. "
-                f"Attach Geo Tag Photo in Chrome and click Submit — {next_name} will open automatically right after."
+                f"Form 1/{len(profiles)} ({profile.name}) filled & verified. "
+                "Waiting for you to click 'Approve & Submit Both Forms' in Gmail (or Dashboard)."
             )
         else:
-            snapshot.summary = (
-                f"Form {idx + 1}/{len(profiles)} ({profile.name}) filled & verified. "
-                "Attach Geo Tag Photo in Chrome and click Submit to finish."
-            )
-        snapshot.state = "waiting_for_submit"
+            if remaining > 0:
+                next_name = profiles[idx + 1].name
+                snapshot.summary = (
+                    f"Form {idx + 1}/{len(profiles)} ({profile.name}) filled & verified. "
+                    f"Attach Geo Tag Photo in Chrome and click Submit — {next_name} will open automatically right after."
+                )
+            else:
+                snapshot.summary = (
+                    f"Form {idx + 1}/{len(profiles)} ({profile.name}) filled & verified. "
+                    "Attach Geo Tag Photo in Chrome and click Submit to finish."
+                )
+            snapshot.state = "waiting_for_submit"
         _emit()
 
         if initial_ready_event and not initial_ready_event.is_set():
             initial_ready_event.set()
 
-        # Poll non-destructively until user submits or manually advances/cancels.
+        # Poll non-destructively until Gmail approval triggers submit, user submits in Chrome, or cancels.
         while True:
             if cancel_event and cancel_event.is_set():
                 snapshot.state = "cancelled"
                 snapshot.summary = "Watch stopped. Any filled form in Chrome remains open."
                 _emit()
                 return snapshot
+
+            if approve_event is not None and approve_event.is_set():
+                snapshot.state = "submitting"
+                snapshot.summary = f"Gmail Submit clicked! Submitting Form {idx + 1}/{len(profiles)} ({profile.name})..."
+                _emit()
+                ok_sub = await submit_form_page(active_page)
+                if not ok_sub:
+                    snapshot.state = "error"
+                    snapshot.summary = f"Clicked Submit on {profile.name}, but confirmation was not detected. Check Chrome."
+                    _emit()
+                    return snapshot
+                snapshot.results[idx].status = "submitted"
+                snapshot.results[idx].submitted = True
+                snapshot.results[idx].page_url = active_page.url
+                snapshot.results[idx].message = "Submitted automatically after Gmail approval."
+                _emit()
+                break
 
             if advance_event and advance_event.is_set():
                 advance_event.clear()
@@ -1038,6 +1114,8 @@ class AttendanceRunManager:
         self._task: asyncio.Task[RunStateSnapshot] | None = None
         self._advance_event: asyncio.Event | None = None
         self._cancel_event: asyncio.Event | None = None
+        self._approve_event: asyncio.Event | None = None
+        self._approval_token: str | None = None
         self._snapshot = RunStateSnapshot()
 
     def get_snapshot(self) -> RunStateSnapshot:
@@ -1046,6 +1124,7 @@ class AttendanceRunManager:
 
     async def cancel(self) -> RunStateSnapshot:
         """Cancel any active background watch without closing the user's Chrome browser."""
+        self._approval_token = None
         if self._cancel_event:
             self._cancel_event.set()
         if self._task and not self._task.done():
@@ -1064,6 +1143,18 @@ class AttendanceRunManager:
         await asyncio.sleep(0.15)
         return self.get_snapshot()
 
+    async def approve_with_token(self, token: str) -> RunStateSnapshot:
+        """Verify the one-time approval token and trigger automated submission of queued forms."""
+        if not self._approval_token or not token or not secrets.compare_digest(token, self._approval_token):
+            raise ValueError("Invalid or expired approval token.")
+        if self._task is None or self._task.done():
+            raise ValueError("No active run is waiting for email approval.")
+        self._approval_token = None
+        if self._approve_event:
+            self._approve_event.set()
+        await asyncio.sleep(0.25)
+        return self.get_snapshot()
+
     async def start_sequential(
         self,
         config: AppConfig,
@@ -1072,6 +1163,8 @@ class AttendanceRunManager:
         browser_mode: BrowserMode,
         layout: WindowLayout,
         on_state_change: Callable[[RunStateSnapshot], None] | None = None,
+        require_email_approval: bool = False,
+        base_url: str = "http://127.0.0.1:8765",
     ) -> RunStateSnapshot:
         """Start sequential Form 1 -> Submit -> Form 2 automation and return once Form 1 is ready."""
         async with self._lock:
@@ -1086,6 +1179,13 @@ class AttendanceRunManager:
 
             self._advance_event = asyncio.Event()
             self._cancel_event = asyncio.Event()
+            self._approve_event = asyncio.Event() if require_email_approval else None
+            self._approval_token = secrets.token_urlsafe(24) if require_email_approval else None
+            approval_url = (
+                f"{base_url.rstrip('/')}/approve?token={self._approval_token}"
+                if self._approval_token
+                else ""
+            )
             initial_ready = asyncio.Event()
             self._snapshot = RunStateSnapshot(
                 run_id=uuid.uuid4().hex[:10],
@@ -1096,6 +1196,7 @@ class AttendanceRunManager:
                 layout_used=layout,
                 workflow_used="sequential",
                 date_used=date_value,
+                approval_url=approval_url,
                 summary="Connecting to Chrome (if prompted in Chrome, click 'Allow remote debugging')...",
             )
 
@@ -1134,6 +1235,8 @@ class AttendanceRunManager:
                             on_update=_update_snapshot,
                             advance_event=self._advance_event,
                             cancel_event=self._cancel_event,
+                            approve_event=self._approve_event,
+                            approval_url=approval_url,
                             mode_label=mode_label,
                             layout=layout,
                             initial_ready_event=initial_ready,

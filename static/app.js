@@ -384,7 +384,14 @@ function stopPolling() {
 }
 
 function isRunActive(snapshot) {
-  return ["starting", "waiting_for_submit", "advancing", "needs_login"].includes(snapshot.state);
+  return [
+    "starting",
+    "waiting_for_submit",
+    "waiting_for_email_approval",
+    "submitting",
+    "advancing",
+    "needs_login",
+  ].includes(snapshot.state);
 }
 
 function renderRunSnapshot(snapshot) {
@@ -394,6 +401,7 @@ function renderRunSnapshot(snapshot) {
   const grid = el("results-grid");
   const advBtn = el("advance-next-btn");
   const cancelBtn = el("cancel-run-btn");
+  const approveLink = el("approve-submit-link");
 
   el("results-summary").textContent = snapshot.summary;
   el("results-meta").textContent =
@@ -402,6 +410,12 @@ function renderRunSnapshot(snapshot) {
 
   const active = isRunActive(snapshot);
   const hasNext = snapshot.active_index + 1 < snapshot.total_profiles;
+  if (snapshot.state === "waiting_for_email_approval" && snapshot.approval_url) {
+    approveLink.href = snapshot.approval_url;
+    approveLink.classList.remove("hidden");
+  } else {
+    approveLink.classList.add("hidden");
+  }
   advBtn.classList.toggle("hidden", !(active && snapshot.state === "waiting_for_submit" && hasNext));
   cancelBtn.classList.toggle("hidden", !active);
 
@@ -445,7 +459,12 @@ function renderRunSnapshot(snapshot) {
 
   if (snapshot.state === "completed") {
     showBanner("success", snapshot.summary);
-  } else if (snapshot.state === "waiting_for_submit" || snapshot.state === "advancing") {
+  } else if (
+    snapshot.state === "waiting_for_submit" ||
+    snapshot.state === "waiting_for_email_approval" ||
+    snapshot.state === "submitting" ||
+    snapshot.state === "advancing"
+  ) {
     showBanner("success", snapshot.summary);
   } else if (snapshot.state === "needs_login") {
     showBanner("warn", snapshot.summary);
@@ -473,11 +492,13 @@ function startPollingRun() {
   }, 900);
 }
 
-async function startRun(profileIds = null) {
+async function startRun(profileIds = null, requireEmailApproval = false) {
   if (state.running) return;
   state.running = true;
   const fillBtn = el("fill-both-btn");
+  const emailBtn = el("email-approve-btn");
   fillBtn.disabled = true;
+  emailBtn.disabled = true;
   fillBtn.textContent = "Opening Chrome...";
   hideBanner();
   stopPolling();
@@ -493,6 +514,8 @@ async function startRun(profileIds = null) {
       layout: state.config.layout,
       workflow_mode: state.config.workflow_mode,
       profile_ids: profileIds,
+      send_notifications: requireEmailApproval,
+      require_email_approval: requireEmailApproval,
     };
 
     const res = await fetch("/api/run/start", {
@@ -512,6 +535,7 @@ async function startRun(profileIds = null) {
   } finally {
     state.running = false;
     fillBtn.disabled = false;
+    emailBtn.disabled = false;
     syncWorkflowControls();
   }
 }
@@ -545,7 +569,8 @@ document.addEventListener("DOMContentLoaded", async () => {
   });
 
   el("save-config-btn").addEventListener("click", () => saveConfig(false));
-  el("fill-both-btn").addEventListener("click", () => startRun(null));
+  el("fill-both-btn").addEventListener("click", () => startRun(null, false));
+  el("email-approve-btn").addEventListener("click", () => startRun(null, true));
 
   el("advance-next-btn").addEventListener("click", async () => {
     const res = await fetch("/api/run/next", { method: "POST" });

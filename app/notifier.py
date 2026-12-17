@@ -8,6 +8,7 @@ import smtplib
 from email.message import EmailMessage
 from pathlib import Path
 from typing import Callable, Literal
+from urllib.parse import quote
 
 from dotenv import dotenv_values
 
@@ -23,7 +24,7 @@ from app.models import (
 
 DEFAULT_ENV_PATH = BASE_DIR / ".env"
 
-NotificationStage = Literal["ready", "submitted", "cloud_reminder", "test"]
+NotificationStage = Literal["ready", "approval_request", "submitted", "cloud_reminder", "test"]
 
 
 def load_smtp_credentials(
@@ -86,11 +87,19 @@ def build_notification_email(
     stage: NotificationStage,
     extra_note: str = "",
     schedule_label: str = "11:00 AM",
+    approval_url: str = "",
+    sender_email: str = "",
 ) -> tuple[str, str, str]:
     """Return (subject, plain_body, html_body) for an attendance email notification."""
     date_label = date_value.strip() or "Today"
 
-    if stage == "ready":
+    if stage == "approval_request":
+        subject = f"[Action Required] Click Submit to Record Attendance ({date_label})"
+        lead = (
+            f"Attendance details and Geo Tag Photos for {date_label} are filled and verified. "
+            "Review the summary below and click the Submit button in this email to automatically submit both forms."
+        )
+    elif stage == "ready":
         subject = f"[{schedule_label}] Attendance Ready ({date_label}) — Attach Geo Tag Photo & Submit"
         lead = (
             f"Form 1 for {date_label} is pre-filled and waiting on your PC. "
@@ -113,16 +122,24 @@ def build_notification_email(
         )
 
     plain_lines = [lead, ""]
+    if approval_url.strip():
+        plain_lines.extend(
+            [
+                f"SUBMIT BOTH FORMS AUTOMATICALLY: {approval_url.strip()}",
+                "",
+            ]
+        )
     if extra_note.strip():
         plain_lines.extend([extra_note.strip(), ""])
 
     html_rows: list[str] = []
     for idx, profile in enumerate(profiles, start=1):
         prefill = build_prefilled_form_url(form_url, profile, date_value)
+        photo_note = profile.photo_folder.strip() or "(manual upload)"
         plain_lines.extend(
             [
                 f"{idx}. {profile.name} ({profile.register_number}) — {profile.designation}",
-                f"   Date: {date_label} | Time: {profile.reporting_time} | Company: {profile.company_name}",
+                f"   Date: {date_label} | Time: {profile.reporting_time} | Company: {profile.company_name} | Photo: {photo_note}",
                 f"   Open pre-filled form: {prefill}",
                 "",
             ]
@@ -136,19 +153,46 @@ def build_notification_email(
               </td>
               <td style="padding:10px 12px;border-bottom:1px solid #d6dfd9;font-size:13px;">
                 Date: <code>{html.escape(date_label)}</code><br/>
-                Time: <code>{html.escape(profile.reporting_time)}</code>
+                Time: <code>{html.escape(profile.reporting_time)}</code><br/>
+                Photo: <code>{html.escape(photo_note)}</code>
               </td>
               <td style="padding:10px 12px;border-bottom:1px solid #d6dfd9;">
-                <a href="{html.escape(prefill)}" style="display:inline-block;padding:8px 14px;background:#0f6e56;color:#ffffff;text-decoration:none;border-radius:6px;font-weight:600;font-size:13px;">
-                  Open Pre-filled Form
+                <a href="{html.escape(prefill)}" style="display:inline-block;padding:8px 14px;background:#edf1ed;color:#14221e;text-decoration:none;border-radius:6px;font-weight:600;font-size:13px;border:1px solid #d6dfd9;">
+                  View / Manual Form
                 </a>
               </td>
             </tr>
             """
         )
 
-    plain_lines.append("Note: Always verify Reporting Time and attach your Geo Tag Photo before clicking Submit.")
+    plain_lines.append("Note: Always verify Reporting Time and Geo Tag Photo details before approving submission.")
     plain_body = "\n".join(plain_lines)
+
+    approval_block = ""
+    if approval_url.strip():
+        token_hint = ""
+        if "token=" in approval_url:
+            token_val = approval_url.split("token=", 1)[1].split("&", 1)[0]
+            if sender_email.strip():
+                mailto_href = (
+                    f"mailto:{quote(sender_email.strip())}"
+                    f"?subject={quote(f'APPROVE ATTENDANCE {token_val}')}"
+                    f"&body={quote(f'APPROVE {token_val}')}"
+                )
+                token_hint = (
+                    f'<a href="{html.escape(mailto_href)}" style="display:inline-block;margin-left:10px;padding:12px 18px;background:#ffffff;color:#0f6e56;text-decoration:none;border-radius:8px;font-weight:700;font-size:14px;border:1px solid #0f6e56;">'
+                    "Reply to Approve (Mobile)"
+                    "</a>"
+                )
+        approval_block = (
+            '<div style="margin:0 0 18px;padding:16px;background:#e3f3ed;border:1px solid #a9d9c8;border-radius:8px;">'
+            '<p style="margin:0 0 12px;color:#094a39;font-size:14px;font-weight:600;">Ready to submit both Dhanush H &amp; Vishal R:</p>'
+            f'<a href="{html.escape(approval_url.strip())}" style="display:inline-block;padding:12px 22px;background:#0f6e56;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:700;font-size:15px;">'
+            "Approve &amp; Submit Both Forms"
+            "</a>"
+            f"{token_hint}"
+            "</div>"
+        )
 
     extra_html = (
         f'<p style="margin:0 0 14px;padding:10px 12px;background:#fef3c7;border-radius:6px;color:#9a4a06;font-size:13px;">{html.escape(extra_note.strip())}</p>'
@@ -162,13 +206,14 @@ def build_notification_email(
   <div style="max-width:640px;margin:0 auto;background:#ffffff;border:1px solid #d6dfd9;border-radius:10px;padding:22px;">
     <h2 style="margin:0 0 8px;color:#14221e;font-size:18px;">Internship Attendance ({html.escape(date_label)})</h2>
     <p style="margin:0 0 16px;color:#53645e;font-size:14px;line-height:1.5;">{html.escape(lead)}</p>
+    {approval_block}
     {extra_html}
     <table style="width:100%;border-collapse:collapse;border:1px solid #d6dfd9;border-radius:8px;">
       <thead>
         <tr style="background:#edf1ed;text-align:left;font-size:12px;color:#53645e;">
           <th style="padding:8px 12px;">Intern</th>
           <th style="padding:8px 12px;">Details</th>
-          <th style="padding:8px 12px;">Mobile / Quick Link</th>
+          <th style="padding:8px 12px;">Backup Link</th>
         </tr>
       </thead>
       <tbody>
@@ -176,7 +221,7 @@ def build_notification_email(
       </tbody>
     </table>
     <p style="margin:14px 0 0;color:#53645e;font-size:12px;">
-      Always verify Reporting Time and attach today's Geo Tag Photo before clicking Submit.
+      Clicking Approve &amp; Submit opens your local attendance dashboard on this PC and submits Form 1 followed by Form 2 automatically.
     </p>
   </div>
 </body>
@@ -191,6 +236,7 @@ def send_gmail_notification(
     date_value: str,
     stage: NotificationStage,
     extra_note: str = "",
+    approval_url: str = "",
     env_path: Path | None = None,
     smtp_factory: Callable[..., smtplib.SMTP_SSL] | None = None,
 ) -> NotificationResult:
@@ -237,6 +283,8 @@ def send_gmail_notification(
         stage=stage,
         extra_note=extra_note,
         schedule_label=schedule_label,
+        approval_url=approval_url,
+        sender_email=sender,
     )
 
     msg = EmailMessage()

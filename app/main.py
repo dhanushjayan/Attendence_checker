@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import threading
@@ -10,8 +11,8 @@ from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import Body, FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.chrome_manager import get_chrome_status
@@ -87,14 +88,14 @@ def create_app(
 
     app = FastAPI(
         title="Internship Attendance Auto-Filler",
-        description="Opens and fills daily Google Form attendance sheets without auto-submitting.",
-        version="2.1.0",
+        description="Opens and fills daily Google Form attendance sheets.",
+        version="2.2.0",
         lifespan=_lifespan,
     )
 
     def _resolve_request(
         req: FillRequest | None,
-    ) -> tuple[AppConfig, list[PersonProfile], str, BrowserMode, WindowLayout, WorkflowMode, bool]:
+    ) -> tuple[AppConfig, list[PersonProfile], str, BrowserMode, WindowLayout, WorkflowMode, bool, bool]:
         cfg = config_store.load()
         request = req or FillRequest()
 
@@ -112,7 +113,17 @@ def create_app(
         else:
             profiles = [p for p in cfg.profiles if p.enabled]
 
-        return cfg, profiles, date_value, browser_mode, layout, workflow_mode, request.send_notifications
+        require_approval = bool(request.require_email_approval or cfg.email_approval_mode)
+        return (
+            cfg,
+            profiles,
+            date_value,
+            browser_mode,
+            layout,
+            workflow_mode,
+            request.send_notifications,
+            require_approval,
+        )
 
     @app.get("/api/health")
     def health() -> dict[str, str]:
@@ -218,20 +229,51 @@ def create_app(
 
     @app.post("/api/fill", response_model=RunResponse)
     async def trigger_fill(req: FillRequest | None = None) -> RunResponse:
-        cfg, profiles, date_value, browser_mode, layout, workflow_mode, _ = _resolve_request(req)
+        cfg, profiles, date_value, browser_mode, layout, workflow_mode, _, _ = _resolve_request(req)
         return await runner(cfg, profiles, date_value, browser_mode, layout, workflow_mode)
 
     @app.post("/api/run/start", response_model=RunStateSnapshot)
-    async def start_guided_run(req: FillRequest | None = None) -> RunStateSnapshot:
-        cfg, profiles, date_value, browser_mode, layout, workflow_mode, send_notes = _resolve_request(req)
+    async def start_guided_run(http_request: Request, req: FillRequest | None = None) -> RunStateSnapshot:
+        (
+            cfg,
+            profiles,
+            date_value,
+            browser_mode,
+            layout,
+            workflow_mode,
+            send_notes,
+            require_approval,
+        ) = _resolve_request(req)
 
         if workflow_mode == "sequential":
             sent_stages: set[str] = set()
+            base_url = str(http_request.base_url).rstrip("/")
 
             def _on_state(snap: RunStateSnapshot) -> None:
-                if not send_notes:
+                should_email = send_notes or require_approval
+                if not should_email:
                     return
-                if snap.state == "waiting_for_submit" and snap.active_index == 0 and "ready" not in sent_stages:
+                if (
+                    snap.state == "waiting_for_email_approval"
+                    and "approval_request" not in sent_stages
+                ):
+                    sent_stages.add("approval_request")
+                    threading.Thread(
+                        target=send_gmail_notification,
+                        kwargs={
+                            "config": cfg,
+                            "profiles": profiles,
+                            "date_value": date_value,
+                            "stage": "approval_request",
+                            "approval_url": snap.approval_url,
+                        },
+                        daemon=True,
+                    ).start()
+                elif (
+                    snap.state == "waiting_for_submit"
+                    and snap.active_index == 0
+                    and "ready" not in sent_stages
+                ):
                     sent_stages.add("ready")
                     threading.Thread(
                         target=send_gmail_notification,
@@ -247,7 +289,14 @@ def create_app(
                     ).start()
 
             return await manager.start_sequential(
-                cfg, profiles, date_value, browser_mode, layout, on_state_change=_on_state
+                cfg,
+                profiles,
+                date_value,
+                browser_mode,
+                layout,
+                on_state_change=_on_state,
+                require_email_approval=require_approval,
+                base_url=base_url,
             )
 
         await manager.cancel()
@@ -273,6 +322,86 @@ def create_app(
     @app.post("/api/run/next", response_model=RunStateSnapshot)
     async def advance_run_next() -> RunStateSnapshot:
         return await manager.advance_next()
+
+    @app.post("/api/run/approve", response_model=RunStateSnapshot)
+    async def approve_run_submit(
+        token: str = "",
+        payload: dict[str, str] | None = Body(default=None),
+    ) -> RunStateSnapshot:
+        provided = (token or (payload or {}).get("token") or "").strip()
+        try:
+            return await manager.approve_with_token(provided)
+        except ValueError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+    @app.get("/approve", response_class=HTMLResponse)
+    def approve_landing_page(token: str = "") -> HTMLResponse:
+        safe_token_js = json.dumps(token.strip())
+        html_page = f"""<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Approve &amp; Submit Attendance</title>
+  <style>
+    body {{ font-family: "Segoe UI", Arial, sans-serif; background: #f5f7f4; color: #14221e; margin: 0; padding: 36px 20px; }}
+    .box {{ max-width: 560px; margin: 0 auto; background: #fff; border: 1px solid #d6dfd9; border-radius: 10px; padding: 24px; }}
+    h1 {{ margin: 0 0 8px; font-size: 1.35rem; }}
+    .status {{ margin: 14px 0; padding: 12px 14px; border-radius: 8px; background: #e3f3ed; color: #094a39; font-weight: 600; }}
+    .err {{ background: #fee4e2; color: #b42318; }}
+    ul {{ margin: 12px 0 0; padding-left: 20px; color: #53645e; }}
+    a {{ color: #0f6e56; font-weight: 600; }}
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h1>Submitting Internship Attendance</h1>
+    <div id="status" class="status">Confirming approval token and submitting Form 1 &amp; Form 2...</div>
+    <ul id="list"></ul>
+    <p style="margin-top:18px;"><a href="/">Open Attendance Dashboard</a></p>
+  </div>
+  <script>
+    (async function () {{
+      const token = {safe_token_js};
+      const statusEl = document.getElementById("status");
+      const listEl = document.getElementById("list");
+      function renderSnap(snap) {{
+        statusEl.textContent = snap.summary || snap.state;
+        statusEl.className = snap.state === "error" ? "status err" : "status";
+        listEl.innerHTML = (snap.results || []).map(r =>
+          "<li><strong>" + r.person_name + "</strong> (" + r.register_number + "): " + r.status + " — " + r.message + "</li>"
+        ).join("");
+      }}
+      try {{
+        const res = await fetch("/api/run/approve", {{
+          method: "POST",
+          headers: {{ "Content-Type": "application/json" }},
+          body: JSON.stringify({{ token }})
+        }});
+        const data = await res.json();
+        if (!res.ok) {{
+          statusEl.textContent = data.detail || "Approval rejected.";
+          statusEl.className = "status err";
+          return;
+        }}
+        renderSnap(data);
+        const timer = setInterval(async () => {{
+          const poll = await fetch("/api/run");
+          const snap = await poll.json();
+          renderSnap(snap);
+          if (!["starting", "submitting", "advancing", "waiting_for_email_approval"].includes(snap.state)) {{
+            clearInterval(timer);
+          }}
+        }}, 600);
+      }} catch (err) {{
+        statusEl.textContent = "Failed: " + (err.message || err);
+        statusEl.className = "status err";
+      }}
+    }})();
+  </script>
+</body>
+</html>"""
+        return HTMLResponse(content=html_page)
 
     @app.post("/api/run/cancel", response_model=RunStateSnapshot)
     async def cancel_run() -> RunStateSnapshot:

@@ -31,7 +31,7 @@ def write_scheduled_launcher_script(
         f'cd /d "{BASE_DIR}"\n'
         'if not exist "data" mkdir "data"\n'
         f'echo [%date% %time%] Starting scheduled attendance run... >> "{log_path}"\n'
-        f'"{py}" "{BASE_DIR / "cli.py"}" --notify >> "{log_path}" 2>&1\n'
+        f'"{py}" "{BASE_DIR / "cli.py"}" --email-approval >> "{log_path}" 2>&1\n'
     )
     target.write_text(content, encoding="utf-8")
     return target

@@ -223,6 +223,12 @@ input:disabled {
   color: var(--accent-primary);
 }
 
+.control-action {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 button {
   font-family: inherit;
 }

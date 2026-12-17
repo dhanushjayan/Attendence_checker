@@ -98,6 +98,11 @@ def _parse_args() -> argparse.Namespace:
         help="Send Gmail notifications when Form 1 is ready and when forms finish submitting.",
     )
     parser.add_argument(
+        "--email-approval",
+        action="store_true",
+        help="Fill Form 1, host local /approve server, send Gmail Submit button, and auto-submit both forms on click.",
+    )
+    parser.add_argument(
         "--test-email",
         action="store_true",
         help="Send a test Gmail notification to configured recipients and exit.",
@@ -191,6 +196,46 @@ def main() -> int:
             ).start()
         uvicorn.run("app.main:app", host=args.host, port=chosen_port, log_level="info")
         return 0
+
+    if args.email_approval:
+        import urllib.request
+        from app.form_filler import AttendanceRunManager
+        from app.main import create_app
+
+        chosen_port = find_available_port(args.host, args.port)
+        manager = AttendanceRunManager()
+        app = create_app(store=store, run_manager=manager)
+        uv_cfg = uvicorn.Config(app, host=args.host, port=chosen_port, log_level="warning")
+        server = uvicorn.Server(uv_cfg)
+        threading.Thread(target=server.run, daemon=True).start()
+        for _ in range(40):
+            if server.started:
+                break
+            time.sleep(0.1)
+
+        base_url = f"http://{args.host}:{chosen_port}"
+        payload = json.dumps({"require_email_approval": True, "send_notifications": True}).encode("utf-8")
+        req = urllib.request.Request(
+            f"{base_url}/api/run/start",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            snap = json.loads(resp.read().decode("utf-8"))
+        print(f"Summary: {snap.get('summary')}")
+        if snap.get("approval_url"):
+            print(f"Approval URL: {snap['approval_url']}", flush=True)
+        try:
+            while True:
+                with urllib.request.urlopen(f"{base_url}/api/run", timeout=10) as poll:
+                    cur = json.loads(poll.read().decode("utf-8"))
+                if cur.get("state") in ("completed", "cancelled", "error"):
+                    print(f"Finished: {cur.get('summary')}")
+                    return 0 if cur.get("state") == "completed" else 1
+                time.sleep(1.0)
+        finally:
+            server.should_exit = True
 
     date_format: DateFormatMode = args.date_format or cfg.date_format
     custom_date = cfg.custom_date

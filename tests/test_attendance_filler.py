@@ -234,7 +234,15 @@ def test_fastapi_endpoints_and_static_assets(tmp_path: Path) -> None:
 
     class FakeRunManager(AttendanceRunManager):
         async def start_sequential(
-            self, config, profiles, date_value, browser_mode, layout, on_state_change=None
+            self,
+            config,
+            profiles,
+            date_value,
+            browser_mode,
+            layout,
+            on_state_change=None,
+            require_email_approval=False,
+            base_url="",
         ):
             self._snapshot = RunStateSnapshot(
                 run_id="test-run",
@@ -499,7 +507,15 @@ def test_dashboard_renders_without_js_errors_and_starts_sequential_run(tmp_path:
 
     class FakeRunManager(AttendanceRunManager):
         async def start_sequential(
-            self, config, profiles, date_value, browser_mode, layout, on_state_change=None
+            self,
+            config,
+            profiles,
+            date_value,
+            browser_mode,
+            layout,
+            on_state_change=None,
+            require_email_approval=False,
+            base_url="",
         ):
             self._snapshot = RunStateSnapshot(
                 run_id="ui-run",
@@ -651,14 +667,27 @@ def test_gmail_notifier_and_env_storage(tmp_path: Path, monkeypatch: pytest.Monk
     )
     assert "11:00 AM" in subj
     assert "252410024" in plain
-    assert "Open Pre-filled Form" in html_body
+    assert "View / Manual Form" in html_body
+
+    app_subj, app_plain, app_html = build_notification_email(
+        cfg.profiles,
+        "17/12/2026",
+        cfg.form_url,
+        "approval_request",
+        approval_url="http://127.0.0.1:8765/approve?token=tok123",
+        sender_email="hemanath.r65@gmail.com",
+    )
+    assert "Click Submit" in app_subj
+    assert "http://127.0.0.1:8765/approve?token=tok123" in app_plain
+    assert "Approve &amp; Submit Both Forms" in app_html
+    assert "mailto:hemanath.r65%40gmail.com" in app_html
 
 
 def test_scheduler_launcher_and_schtasks_parser(tmp_path: Path) -> None:
     bat = write_scheduled_launcher_script(launcher_path=tmp_path / "run_1100.bat", python_exe="python.exe")
     text = bat.read_text(encoding="utf-8")
     assert "cli.py" in text
-    assert "--notify" in text
+    assert "--email-approval" in text
 
     parsed = _parse_schtasks_list("TaskName: \\InternshipAttendanceDaily\nNext Run Time: 17-12-2026 11:00:00\nStart Time: 11:00:00\n")
     assert parsed["start time"] == "11:00:00"
@@ -842,5 +871,158 @@ def test_github_pages_static_site_renders_without_errors() -> None:
     try:
         asyncio.run(_run_pages())
     finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_email_approval_button_submits_both_forms_with_photos_sequentially(tmp_path: Path) -> None:
+    import uvicorn
+
+    d1 = tmp_path / "dhanush"
+    d2 = tmp_path / "vishal"
+    d1.mkdir()
+    d2.mkdir()
+    (d1 / "dhanush.jpeg").write_bytes(b"img1")
+    (d2 / "vishal.jpeg").write_bytes(b"img2")
+
+    picker_html = """<!doctype html><html><body>
+      <input type="file" id="picker-file" />
+      <script>
+        document.getElementById('picker-file').addEventListener('change', function (e) {
+          var name = e.target.files[0].name;
+          window.parent.postMessage({ uploaded: name }, '*');
+        });
+      </script>
+    </body></html>"""
+
+    form_with_picker = MOCK_GOOGLE_FORM_HTML.replace(
+        "</body>",
+        """<script>
+          document.querySelector('[aria-label="Add file"]').addEventListener('click', function () {
+            if (document.getElementById('mock-picker')) return;
+            var ifr = document.createElement('iframe');
+            ifr.id = 'mock-picker';
+            ifr.src = '/picker';
+            document.body.appendChild(ifr);
+          });
+          window.addEventListener('message', function (ev) {
+            if (ev.data && ev.data.uploaded) {
+              var list = document.querySelector('[role="list"][aria-label="Selected files"]');
+              var item = document.createElement('div');
+              item.textContent = ev.data.uploaded;
+              list.appendChild(item);
+            }
+          });
+        </script></body>""",
+    )
+
+    submissions: list[str] = []
+
+    class PickerSubmitHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            body = (picker_html if self.path.startswith("/picker") else form_with_picker).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args) -> None:  # pragma: no cover
+            return
+
+    class QuietTCPServer(socketserver.TCPServer):
+        allow_reuse_address = True
+
+    httpd = QuietTCPServer(("127.0.0.1", 0), PickerSubmitHandler)
+    form_port = httpd.server_address[1]
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    mock_url = f"http://127.0.0.1:{form_port}{MOCK_FORM_PATH}"
+
+    store = ConfigStore(tmp_path / "config.json")
+    cfg = build_default_config()
+    cfg.form_url = mock_url
+    cfg.profiles[0].photo_folder = str(d1)
+    cfg.profiles[1].photo_folder = str(d2)
+    store.save(cfg)
+
+    manager = AttendanceRunManager()
+    app = create_app(store=store, run_manager=manager)
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        app_port = s.getsockname()[1]
+
+    uv_server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=app_port, log_level="error"))
+    uv_thread = threading.Thread(target=uv_server.run, daemon=True)
+    uv_thread.start()
+
+    async def _run() -> None:
+        for _ in range(40):
+            if uv_server.started:
+                break
+            await asyncio.sleep(0.1)
+
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(headless=True)
+            try:
+                context = await browser.new_context()
+                approve_event = asyncio.Event()
+                ready_for_email = asyncio.Event()
+                snapshots: list[RunStateSnapshot] = []
+
+                def _on_update(snap: RunStateSnapshot) -> None:
+                    snapshots.append(snap)
+                    if snap.state == "waiting_for_email_approval":
+                        ready_for_email.set()
+
+                # Also verify /api/run/approve rejects invalid tokens and /approve page triggers valid ones.
+                manager._approve_event = approve_event
+                manager._approval_token = "secret-test-token"
+                approval_url = f"http://127.0.0.1:{app_port}/approve?token=secret-test-token"
+
+                seq_task = asyncio.create_task(
+                    run_sequential_in_context(
+                        context=context,
+                        profiles=cfg.profiles,
+                        form_url=mock_url,
+                        date_value="17/12/2026",
+                        on_update=_on_update,
+                        approve_event=approve_event,
+                        approval_url=approval_url,
+                        poll_interval_s=0.1,
+                    )
+                )
+                manager._task = seq_task
+
+                await asyncio.wait_for(ready_for_email.wait(), timeout=15.0)
+                assert snapshots[-1].state == "waiting_for_email_approval"
+                assert snapshots[-1].results[0].status == "filled"
+                assert snapshots[-1].results[0].submitted is False
+                assert snapshots[-1].results[0].fields[-1].actual == "dhanush.jpeg"
+
+                # Invalid token must be rejected with 403.
+                client = TestClient(app)
+                assert client.post("/api/run/approve", json={"token": "wrong"}).status_code == 403
+
+                # Simulate clicking the "Approve & Submit Both Forms" button from Gmail in a browser tab.
+                approve_tab = await context.new_page()
+                await approve_tab.goto(approval_url, wait_until="domcontentloaded")
+
+                final_snap = await asyncio.wait_for(seq_task, timeout=20.0)
+                assert final_snap.state == "completed"
+                assert len(final_snap.results) == 2
+                assert final_snap.results[0].submitted is True
+                assert final_snap.results[1].submitted is True
+                assert final_snap.results[1].fields[-1].actual == "vishal.jpeg"
+                submissions.append("done")
+            finally:
+                await browser.close()
+
+    try:
+        asyncio.run(_run())
+        assert submissions == ["done"]
+    finally:
+        uv_server.should_exit = True
+        uv_thread.join(timeout=3)
         httpd.shutdown()
         httpd.server_close()

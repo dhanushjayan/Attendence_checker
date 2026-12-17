@@ -73,6 +73,7 @@ class AppConfig(BaseModel):
     workflow_mode: WorkflowMode = "sequential"
     chrome_path: str = ""
     photo_folder: str = ""
+    email_approval_mode: bool = False
     auto_submit: Literal[False] = False
     notifications: NotificationSettings = Field(default_factory=NotificationSettings)
     profiles: list[PersonProfile] = Field(default_factory=list)
@@ -88,6 +89,7 @@ class FillRequest(BaseModel):
     workflow_mode: WorkflowMode | None = None
     profile_ids: list[str] | None = None
     send_notifications: bool = False
+    require_email_approval: bool = False
 
 
 class FieldVerification(BaseModel):
@@ -145,6 +147,8 @@ class RunStateSnapshot(BaseModel):
         "idle",
         "starting",
         "waiting_for_submit",
+        "waiting_for_email_approval",
+        "submitting",
         "advancing",
         "needs_login",
         "completed",
@@ -157,6 +161,7 @@ class RunStateSnapshot(BaseModel):
     layout_used: WindowLayout = "side_by_side"
     workflow_used: WorkflowMode = "sequential"
     date_used: str = ""
+    approval_url: str = ""
     summary: str = ""
     results: list[FormFillResult] = Field(default_factory=list)
 
