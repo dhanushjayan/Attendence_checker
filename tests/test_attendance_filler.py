@@ -1132,3 +1132,53 @@ def test_is_form_submitted_requires_confirmation_not_just_url() -> None:
                 await browser.close()
 
     asyncio.run(_run())
+
+
+def test_upload_geo_tag_photo_removes_mismatched_leftover_before_uploading(tmp_path: Path) -> None:
+    from app.form_filler import _upload_geo_tag_photo
+
+    target_photo = tmp_path / "dhanush.jpeg"
+    target_photo.write_bytes(b"fake-jpeg")
+
+    html = """
+    <!doctype html>
+    <html><body>
+      <div role="list" aria-label="Selected files" id="sel">
+        <div role="listitem" id="chip-old">
+          <div role="button" tabindex="0" aria-label="Open file"
+               onclick="window.__openClicked = true;">vishal.jpeg</div>
+          <div role="button" tabindex="0" aria-label="Remove file"
+               onclick="setTimeout(() => {
+                 document.getElementById('sel').innerHTML = '';
+                 document.getElementById('add-btn').style.display = 'inline-block';
+               }, 150);">X</div>
+        </div>
+      </div>
+      <div role="button" aria-label="Add file" id="add-btn" style="display: none;"
+           onclick="document.getElementById('picker-wrap').style.display = 'block';">Add file</div>
+      <div id="picker-wrap" style="display: none;">
+        <input type="file" id="photo-input" onchange="
+          const f = this.files && this.files[0] ? this.files[0].name : '';
+          document.getElementById('sel').innerHTML = '<div role=listitem><span>Loading…</span></div>';
+          setTimeout(() => {
+            document.getElementById('sel').innerHTML = '<div role=listitem><span>' + f + '</span></div>';
+          }, 350);
+        " />
+      </div>
+    </body></html>
+    """
+
+    async def _run() -> None:
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(headless=True)
+            try:
+                page = await browser.new_page()
+                await page.set_content(html)
+                uploaded_name, ok = await _upload_geo_tag_photo(page, target_photo)
+                assert ok is True
+                assert uploaded_name == "dhanush.jpeg"
+                assert await page.evaluate("() => Boolean(window.__openClicked)") is False
+            finally:
+                await browser.close()
+
+    asyncio.run(_run())

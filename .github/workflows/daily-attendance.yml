@@ -1,9 +1,9 @@
-name: Daily 11:00 AM IST Attendance Notification
+name: Daily 11:45 AM IST Attendance Notification
 
 on:
   schedule:
-    # 05:30 UTC == 11:00 AM IST (UTC+05:30) every day
-    - cron: "30 5 * * *"
+    # 06:15 UTC == 11:45 AM IST (UTC+05:30) every day
+    - cron: "15 6 * * *"
   workflow_dispatch:
 
 jobs:

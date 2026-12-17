@@ -100,13 +100,35 @@ async def _upload_geo_tag_photo(page: Page, photo_path: Path) -> tuple[str, bool
     if await selected_list.count() > 0 and await selected_list.locator("> *").count() > 0:
         existing_raw = (await selected_list.inner_text()).strip()
         existing_name = existing_raw.splitlines()[0].strip() if existing_raw else ""
-        if existing_name:
-            return existing_name, photo_path.name.lower() in existing_name.lower()
+        if existing_name and photo_path.name.lower() in existing_name.lower():
+            return existing_name, True
+        # Remove mismatched leftover draft file before attaching the expected photo.
+        remove_selector = (
+            '[role="button"][aria-label*="Remove" i], '
+            'button[aria-label*="Remove" i], '
+            '[data-tooltip*="Remove" i]'
+        )
+        for _ in range(5):
+            prev_count = await selected_list.locator("> *").count()
+            if prev_count == 0:
+                break
+            remove_btn = selected_list.locator(remove_selector).first
+            if await remove_btn.count() == 0:
+                break
+            try:
+                await remove_btn.click()
+            except Exception:
+                break
+            for _ in range(25):
+                if await selected_list.locator("> *").count() < prev_count:
+                    break
+                await page.wait_for_timeout(200)
 
     add_btn = page.locator('div[role="button"][aria-label="Add file"]').first
     if await add_btn.count() == 0:
         return "Add file button not found", False
 
+    await add_btn.wait_for(state="visible", timeout=8000)
     await add_btn.click()
 
     file_input: Locator | None = None
@@ -132,16 +154,19 @@ async def _upload_geo_tag_photo(page: Page, photo_path: Path) -> tuple[str, bool
     await file_input.wait_for(state="attached", timeout=10000)
     await file_input.set_input_files(str(photo_path))
 
+    last_seen = ""
     for _ in range(80):
         if await selected_list.count() > 0 and await selected_list.locator("> *").count() > 0:
             raw = (await selected_list.inner_text()).strip()
-            uploaded_name = raw.splitlines()[0].strip() if raw else ""
-            return uploaded_name, (
-                bool(uploaded_name) and photo_path.name.lower() in uploaded_name.lower()
-            )
+            lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+            if lines:
+                last_seen = lines[0]
+            for line in lines:
+                if photo_path.name.lower() in line.lower():
+                    return line, True
         await page.wait_for_timeout(250)
 
-    return "Timed out waiting for uploaded file confirmation", False
+    return last_seen or "Timed out waiting for uploaded file confirmation", False
 
 
 def extract_form_key(form_url: str) -> str:
