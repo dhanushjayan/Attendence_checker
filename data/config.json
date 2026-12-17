@@ -3,11 +3,12 @@
   "form_title": "Internship Attendance BCA 'A' Section Batch 2024-2027",
   "date_format": "DD/MM/YYYY",
   "custom_date": "",
-  "browser_mode": "auto",
+  "browser_mode": "dedicated",
   "layout": "side_by_side",
   "workflow_mode": "sequential",
   "chrome_path": "",
   "photo_folder": "",
+  "email_approval_mode": false,
   "auto_submit": false,
   "notifications": {
     "enabled": true,
