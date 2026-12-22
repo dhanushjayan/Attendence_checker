@@ -14,6 +14,12 @@ import uvicorn
 
 from app.config_store import ConfigStore
 from app.form_filler import run_attendance_fill
+from app.live_host import (
+    ensure_dashboard_passcode,
+    load_dashboard_passcode,
+    start_cloudflare_tunnel,
+    stop_cloudflare_tunnel,
+)
 from app.models import (
     BrowserMode,
     DateFormatMode,
@@ -46,6 +52,11 @@ def _parse_args() -> argparse.Namespace:
         "--no-browser",
         action="store_true",
         help="When --serve is used, do not auto-open the dashboard in browser.",
+    )
+    parser.add_argument(
+        "--live",
+        action="store_true",
+        help="When --serve is used, also start a passcode-protected Cloudflare Quick Tunnel HTTPS URL.",
     )
     parser.add_argument(
         "--date",
@@ -188,13 +199,24 @@ def main() -> int:
         dashboard_url = f"http://{args.host}:{chosen_port}/"
         if chosen_port != args.port:
             print(f"Port {args.port} is busy; starting dashboard on {dashboard_url}")
+        tunnel_started = False
+        if args.live:
+            passcode = ensure_dashboard_passcode()
+            info = start_cloudflare_tunnel(port=chosen_port)
+            tunnel_started = True
+            print(f"Live HTTPS URL: {info['url']}", flush=True)
+            print(f"Dashboard Passcode: {passcode}", flush=True)
         if not args.no_browser:
             threading.Thread(
                 target=_open_dashboard_later,
                 args=(dashboard_url,),
                 daemon=True,
             ).start()
-        uvicorn.run("app.main:app", host=args.host, port=chosen_port, log_level="info")
+        try:
+            uvicorn.run("app.main:app", host=args.host, port=chosen_port, log_level="info")
+        finally:
+            if tunnel_started:
+                stop_cloudflare_tunnel()
         return 0
 
     if args.email_approval:
@@ -202,40 +224,78 @@ def main() -> int:
         from app.form_filler import AttendanceRunManager
         from app.main import create_app
 
-        chosen_port = find_available_port(args.host, args.port)
-        manager = AttendanceRunManager()
-        app = create_app(store=store, run_manager=manager)
-        uv_cfg = uvicorn.Config(app, host=args.host, port=chosen_port, log_level="warning")
-        server = uvicorn.Server(uv_cfg)
-        threading.Thread(target=server.run, daemon=True).start()
-        for _ in range(40):
-            if server.started:
-                break
-            time.sleep(0.1)
+        passcode = load_dashboard_passcode()
+        auth_headers = {"X-Dashboard-Passcode": passcode} if passcode else {}
 
-        base_url = f"http://{args.host}:{chosen_port}"
+        # Reuse an already-running idle dashboard server (e.g. live tunneled port 8765) when possible.
+        reused_base = ""
+        candidate_base = f"http://{args.host}:{args.port}"
+        try:
+            with urllib.request.urlopen(f"{candidate_base}/api/health", timeout=2) as h_resp:
+                if h_resp.status == 200:
+                    run_req = urllib.request.Request(
+                        f"{candidate_base}/api/run",
+                        headers=auth_headers,
+                        method="GET",
+                    )
+                    with urllib.request.urlopen(run_req, timeout=3) as r_resp:
+                        existing_snap = json.loads(r_resp.read().decode("utf-8"))
+                    if existing_snap.get("state") not in {
+                        "starting",
+                        "waiting_for_submit",
+                        "waiting_for_email_approval",
+                        "submitting",
+                        "advancing",
+                        "needs_login",
+                    }:
+                        reused_base = candidate_base
+        except Exception:
+            reused_base = ""
+
+        server = None
+        if reused_base:
+            base_url = reused_base
+        else:
+            chosen_port = find_available_port(args.host, args.port)
+            manager = AttendanceRunManager()
+            app = create_app(store=store, run_manager=manager)
+            uv_cfg = uvicorn.Config(app, host=args.host, port=chosen_port, log_level="warning")
+            server = uvicorn.Server(uv_cfg)
+            threading.Thread(target=server.run, daemon=True).start()
+            for _ in range(40):
+                if server.started:
+                    break
+                time.sleep(0.1)
+            base_url = f"http://{args.host}:{chosen_port}"
+
         payload = json.dumps({"require_email_approval": True, "send_notifications": True}).encode("utf-8")
         req = urllib.request.Request(
             f"{base_url}/api/run/start",
             data=payload,
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", **auth_headers},
             method="POST",
         )
         with urllib.request.urlopen(req, timeout=60) as resp:
             snap = json.loads(resp.read().decode("utf-8"))
-        print(f"Summary: {snap.get('summary')}")
+        print(f"Summary: {snap.get('summary')}", flush=True)
         if snap.get("approval_url"):
             print(f"Approval URL: {snap['approval_url']}", flush=True)
         try:
             while True:
-                with urllib.request.urlopen(f"{base_url}/api/run", timeout=10) as poll:
+                poll_req = urllib.request.Request(
+                    f"{base_url}/api/run",
+                    headers=auth_headers,
+                    method="GET",
+                )
+                with urllib.request.urlopen(poll_req, timeout=10) as poll:
                     cur = json.loads(poll.read().decode("utf-8"))
                 if cur.get("state") in ("completed", "cancelled", "error"):
-                    print(f"Finished: {cur.get('summary')}")
+                    print(f"Finished: {cur.get('summary')}", flush=True)
                     return 0 if cur.get("state") == "completed" else 1
                 time.sleep(1.0)
         finally:
-            server.should_exit = True
+            if server is not None:
+                server.should_exit = True
 
     date_format: DateFormatMode = args.date_format or cfg.date_format
     custom_date = cfg.custom_date

@@ -7,6 +7,31 @@
     <link rel="stylesheet" href="/static/styles.css" />
   </head>
   <body>
+    <div id="auth-overlay" class="auth-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+      <form class="auth-card" id="auth-form">
+        <span class="slot-badge">PASSCODE LOCK</span>
+        <h2 id="auth-title">Unlock Attendance Dashboard</h2>
+        <p class="muted">
+          Enter the dashboard passcode shown in your terminal or laptop dashboard to manage forms remotely.
+        </p>
+        <div class="field-row">
+          <label for="auth-passcode-input">Dashboard Passcode</label>
+          <input
+            type="password"
+            id="auth-passcode-input"
+            class="mono-input"
+            placeholder="Enter passcode"
+            autocomplete="current-password"
+            required
+          />
+        </div>
+        <div id="auth-error" class="banner error hidden"></div>
+        <div class="card-actions-row">
+          <button type="submit" class="btn-primary" id="auth-unlock-btn">Unlock Dashboard</button>
+        </div>
+      </form>
+    </div>
+
     <div class="shell">
       <header class="topbar">
         <div class="topbar-main">
@@ -22,6 +47,9 @@
           <button type="button" class="status-pill" id="chrome-status-btn" title="Refresh Chrome connection status">
             <span class="dot" id="chrome-dot"></span>
             <span id="chrome-status-text">Checking Chrome...</span>
+          </button>
+          <button type="button" class="status-pill hidden" id="lock-dashboard-btn" title="Lock dashboard session">
+            Lock
           </button>
         </div>
       </header>
@@ -197,6 +225,52 @@
             <button type="button" class="btn-ghost" id="test-notify-btn">
               Send Test Email
             </button>
+          </div>
+        </article>
+
+        <article class="automation-card live-host-card">
+          <div class="card-head">
+            <div class="card-title-wrap">
+              <span class="slot-badge">LIVE HTTPS</span>
+              <strong>Live Hosted URL (Cloudflare Tunnel + Passcode Lock)</strong>
+            </div>
+            <span class="meta-tag" id="live-host-badge">Checking...</span>
+          </div>
+          <p class="muted">
+            Exposes this PC's dashboard and Geo Tag Photo auto-uploader over a public HTTPS link so you can trigger or approve attendance from your phone anywhere while your laptop is awake.
+          </p>
+          <div class="fields-two-col">
+            <div class="field-row">
+              <label for="live-public-url">Live Public HTTPS URL</label>
+              <div class="inline-controls">
+                <input
+                  type="text"
+                  id="live-public-url"
+                  class="mono-input"
+                  readonly
+                  placeholder="Click 'Start Live HTTPS Link' to generate URL"
+                />
+                <button type="button" class="btn-ghost" id="copy-live-url-btn">Copy URL</button>
+              </div>
+            </div>
+            <div class="field-row">
+              <label for="live-passcode">Dashboard Passcode (stored only in local .env)</label>
+              <div class="inline-controls">
+                <input
+                  type="text"
+                  id="live-passcode"
+                  class="mono-input"
+                  readonly
+                  placeholder="Auto-created when live tunnel starts"
+                />
+                <button type="button" class="btn-ghost" id="copy-passcode-btn">Copy</button>
+              </div>
+            </div>
+          </div>
+          <div class="card-actions-row">
+            <button type="button" class="btn-primary" id="live-start-btn">Start Live HTTPS Link</button>
+            <button type="button" class="btn-danger-ghost hidden" id="live-stop-btn">Stop Live Link</button>
+            <button type="button" class="btn-secondary" id="rotate-passcode-btn">New Passcode</button>
           </div>
         </article>
       </section>

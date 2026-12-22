@@ -593,6 +593,40 @@ button {
   padding-top: 6px;
 }
 
+.live-host-card {
+  grid-column: 1 / -1;
+}
+
+.auth-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 999;
+  background: rgba(20, 34, 30, 0.72);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.auth-card {
+  width: 100%;
+  max-width: 420px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-lg);
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.22);
+}
+
+.auth-card h2 {
+  margin: 0;
+  font-size: 1.3rem;
+}
+
 @media (max-width: 1080px) {
   .control-deck {
     grid-template-columns: 1fr 1fr;

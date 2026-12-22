@@ -1182,3 +1182,89 @@ def test_upload_geo_tag_photo_removes_mismatched_leftover_before_uploading(tmp_p
                 await browser.close()
 
     asyncio.run(_run())
+
+
+def test_passcode_auth_protects_api_and_resolves_public_tunnel_url(tmp_path: Path) -> None:
+    import json as _json
+    import os as _os
+    from app.live_host import resolve_public_base_url, save_dashboard_passcode
+
+    store = ConfigStore(tmp_path / "config.json")
+    env_file = tmp_path / ".env"
+    tunnel_state = tmp_path / "tunnel_state.json"
+    save_dashboard_passcode("secret-9482", env_path=env_file)
+
+    class TokenRunManager(AttendanceRunManager):
+        async def approve_with_token(self, token: str):
+            self._approval_token = None
+            return self.get_snapshot()
+
+    manager = TokenRunManager()
+    manager._approval_token = "run-approve-tok"
+    manager._status_read_token = "run-approve-tok"
+    app = create_app(
+        store=store,
+        run_manager=manager,
+        env_path=env_file,
+        tunnel_state_path=tunnel_state,
+    )
+    client = TestClient(app)
+
+    # Unauthenticated requests must be blocked cleanly while health/auth-status stay available.
+    assert client.get("/api/health").status_code == 200
+    status_res = client.get("/api/auth/status")
+    assert status_res.status_code == 200
+    assert status_res.json() == {"passcode_enabled": True, "authenticated": False, "locked": True}
+
+    assert client.get("/api/config").status_code == 401
+    assert client.get("/api/live-host").status_code == 401
+    assert client.get("/api/run").status_code == 401
+
+    # Valid approval token can still poll /api/run without needing the dashboard passcode.
+    assert client.get("/api/run?token=run-approve-tok").status_code == 200
+    assert client.get("/approve?token=run-approve-tok").status_code == 200
+    assert client.post("/api/run/approve", json={"token": "run-approve-tok"}).status_code == 200
+    assert client.get("/api/run?token=run-approve-tok").status_code == 200
+
+    # Wrong passcode rejected; right passcode sets cookie and unlocks endpoints.
+    assert client.post("/api/auth/login", json={"passcode": "wrong"}).status_code == 401
+    login_res = client.post("/api/auth/login", json={"passcode": "secret-9482"})
+    assert login_res.status_code == 200
+    assert login_res.json()["authenticated"] is True
+    assert client.get("/api/config").status_code == 200
+    assert client.get("/api/live-host").status_code == 200
+
+    # Header auth works for internal CLI --email-approval requests too.
+    anon_client = TestClient(app)
+    assert anon_client.get("/api/config").status_code == 401
+    assert (
+        anon_client.get("/api/config", headers={"X-Dashboard-Passcode": "secret-9482"}).status_code
+        == 200
+    )
+
+    # Public URL resolution honors active tunnel state for localhost requests and proxy headers.
+    tunnel_state.write_text(
+        _json.dumps({"url": "https://demo-attendance.trycloudflare.com", "port": 8765, "pid": _os.getpid()}),
+        encoding="utf-8",
+    )
+    assert (
+        resolve_public_base_url(
+            "http://127.0.0.1:8765",
+            local_port=8765,
+            env_path=env_file,
+            state_path=tunnel_state,
+            check_process_env=False,
+        )
+        == "https://demo-attendance.trycloudflare.com"
+    )
+    assert (
+        resolve_public_base_url(
+            "http://demo-proxy.trycloudflare.com",
+            local_port=8765,
+            env_path=env_file,
+            state_path=tunnel_state,
+            forwarded_proto="https",
+            check_process_env=False,
+        )
+        == "https://demo-proxy.trycloudflare.com"
+    )

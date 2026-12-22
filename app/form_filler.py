@@ -1153,15 +1153,24 @@ class AttendanceRunManager:
         self._cancel_event: asyncio.Event | None = None
         self._approve_event: asyncio.Event | None = None
         self._approval_token: str | None = None
+        self._status_read_token: str | None = None
         self._snapshot = RunStateSnapshot()
 
     def get_snapshot(self) -> RunStateSnapshot:
         """Return a deep copy of the current run state snapshot."""
         return self._snapshot.model_copy(deep=True)
 
+    def is_valid_status_token(self, token: str) -> bool:
+        """Return True if token belongs to the current approval run (pre- or post-redemption)."""
+        cleaned = (token or "").strip()
+        if not cleaned or not self._status_read_token:
+            return False
+        return secrets.compare_digest(cleaned, self._status_read_token)
+
     async def cancel(self) -> RunStateSnapshot:
         """Cancel any active background watch without closing the user's Chrome browser."""
         self._approval_token = None
+        self._status_read_token = None
         if self._cancel_event:
             self._cancel_event.set()
         if self._task and not self._task.done():
@@ -1218,6 +1227,7 @@ class AttendanceRunManager:
             self._cancel_event = asyncio.Event()
             self._approve_event = asyncio.Event() if require_email_approval else None
             self._approval_token = secrets.token_urlsafe(24) if require_email_approval else None
+            self._status_read_token = self._approval_token
             approval_url = (
                 f"{base_url.rstrip('/')}/approve?token={self._approval_token}"
                 if self._approval_token

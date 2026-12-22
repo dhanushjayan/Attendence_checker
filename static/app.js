@@ -289,6 +289,92 @@ function formatSchedule12h(hhmm) {
   return `${h12}:${m[2]} ${per}`;
 }
 
+async function loadLiveHostStatus() {
+  try {
+    const res = await fetch("/api/live-host");
+    if (res.status === 401) {
+      showAuthOverlay();
+      return;
+    }
+    if (!res.ok) return;
+    const data = await res.json();
+    applyLiveHostState(data);
+  } catch {
+    // ignore transient status failures
+  }
+}
+
+function applyLiveHostState(data) {
+  const badge = el("live-host-badge");
+  const urlInput = el("live-public-url");
+  const passInput = el("live-passcode");
+  const startBtn = el("live-start-btn");
+  const stopBtn = el("live-stop-btn");
+  const lockBtn = el("lock-dashboard-btn");
+  if (!badge) return;
+
+  urlInput.value = data.public_url || "";
+  passInput.value = data.passcode || "";
+  if (data.tunnel_running && data.public_url) {
+    badge.textContent = "Live HTTPS Active";
+    startBtn.classList.add("hidden");
+    stopBtn.classList.remove("hidden");
+  } else {
+    badge.textContent = data.cloudflared_installed ? "Offline" : "Install cloudflared";
+    startBtn.classList.remove("hidden");
+    stopBtn.classList.add("hidden");
+  }
+  if (lockBtn) {
+    lockBtn.classList.toggle("hidden", !data.passcode_enabled);
+  }
+}
+
+function showAuthOverlay(message = "") {
+  const overlay = el("auth-overlay");
+  const errEl = el("auth-error");
+  if (!overlay) return;
+  overlay.classList.remove("hidden");
+  if (errEl) {
+    errEl.textContent = message;
+    errEl.classList.toggle("hidden", !message);
+  }
+  const input = el("auth-passcode-input");
+  if (input) setTimeout(() => input.focus(), 50);
+}
+
+function hideAuthOverlay() {
+  const overlay = el("auth-overlay");
+  const errEl = el("auth-error");
+  if (overlay) overlay.classList.add("hidden");
+  if (errEl) errEl.classList.add("hidden");
+}
+
+async function initializeDashboard() {
+  await loadConfig();
+  await Promise.all([
+    refreshChromeStatus(),
+    loadScheduleAndNotifications(),
+    loadLiveHostStatus(),
+  ]);
+
+  try {
+    const runRes = await fetch("/api/run");
+    if (runRes.status === 401) {
+      showAuthOverlay();
+      return;
+    }
+    const snap = await runRes.json();
+    if (snap && snap.state && snap.state !== "idle") {
+      renderRunSnapshot(snap);
+      if (isRunActive(snap)) {
+        startPollingRun();
+      }
+    }
+  } catch {
+    // ignore initial probe errors
+  }
+}
+
 async function loadScheduleAndNotifications() {
   try {
     const [schedRes, notifRes] = await Promise.all([
@@ -541,20 +627,58 @@ async function startRun(profileIds = null, requireEmailApproval = false) {
 }
 
 document.addEventListener("DOMContentLoaded", async () => {
-  await loadConfig();
-  await Promise.all([refreshChromeStatus(), loadScheduleAndNotifications()]);
+  const authForm = el("auth-form");
+  if (authForm) {
+    authForm.addEventListener("submit", async (evt) => {
+      evt.preventDefault();
+      const passcode = (el("auth-passcode-input")?.value || "").trim();
+      const errEl = el("auth-error");
+      try {
+        const res = await fetch("/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ passcode }),
+        });
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          if (errEl) {
+            errEl.textContent = data.detail || "Incorrect passcode.";
+            errEl.classList.remove("hidden");
+          }
+          return;
+        }
+        el("auth-passcode-input").value = "";
+        hideAuthOverlay();
+        el("lock-dashboard-btn")?.classList.remove("hidden");
+        await initializeDashboard();
+      } catch (err) {
+        if (errEl) {
+          errEl.textContent = `Login failed: ${err.message || err}`;
+          errEl.classList.remove("hidden");
+        }
+      }
+    });
+  }
+
+  el("lock-dashboard-btn")?.addEventListener("click", async () => {
+    stopPolling();
+    await fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
+    showAuthOverlay();
+  });
 
   try {
-    const runRes = await fetch("/api/run");
-    const snap = await runRes.json();
-    if (snap && snap.state && snap.state !== "idle") {
-      renderRunSnapshot(snap);
-      if (isRunActive(snap)) {
-        startPollingRun();
+    const authRes = await fetch("/api/auth/status");
+    const authInfo = authRes.ok ? await authRes.json() : { locked: false };
+    if (authInfo.locked) {
+      showAuthOverlay();
+    } else {
+      if (authInfo.passcode_enabled) {
+        el("lock-dashboard-btn")?.classList.remove("hidden");
       }
+      await initializeDashboard();
     }
   } catch {
-    // ignore initial probe errors
+    await initializeDashboard();
   }
 
   el("date-format").addEventListener("change", syncDateInput);
@@ -677,6 +801,57 @@ document.addEventListener("DOMContentLoaded", async () => {
     renderProfiles();
     await loadScheduleAndNotifications();
     showBanner("success", "Restored default Dhanush H & Vishal R profiles.");
+  });
+
+  el("live-start-btn")?.addEventListener("click", async () => {
+    const btn = el("live-start-btn");
+    btn.disabled = true;
+    btn.textContent = "Starting HTTPS Tunnel...";
+    try {
+      const res = await fetch("/api/live-host/start", { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) {
+        showBanner("error", data.detail || "Could not start live HTTPS tunnel.");
+        return;
+      }
+      applyLiveHostState(data);
+      showBanner("success", `Live HTTPS URL ready: ${data.public_url}`);
+    } catch (err) {
+      showBanner("error", `Tunnel start failed: ${err.message || err}`);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Start Live HTTPS Link";
+    }
+  });
+
+  el("live-stop-btn")?.addEventListener("click", async () => {
+    const res = await fetch("/api/live-host/stop", { method: "POST" });
+    if (res.ok) {
+      applyLiveHostState(await res.json());
+      showBanner("warn", "Live HTTPS tunnel stopped.");
+    }
+  });
+
+  el("rotate-passcode-btn")?.addEventListener("click", async () => {
+    const res = await fetch("/api/live-host/rotate-passcode", { method: "POST" });
+    if (res.ok) {
+      await loadLiveHostStatus();
+      showBanner("success", "Generated a fresh dashboard passcode in local .env.");
+    }
+  });
+
+  el("copy-live-url-btn")?.addEventListener("click", async () => {
+    const val = el("live-public-url")?.value || "";
+    if (!val) return;
+    await navigator.clipboard?.writeText(val).catch(() => {});
+    showBanner("success", "Copied live HTTPS URL to clipboard.");
+  });
+
+  el("copy-passcode-btn")?.addEventListener("click", async () => {
+    const val = el("live-passcode")?.value || "";
+    if (!val) return;
+    await navigator.clipboard?.writeText(val).catch(() => {});
+    showBanner("success", "Copied dashboard passcode to clipboard.");
   });
 
   el("open-photo-folder-btn").addEventListener("click", async () => {

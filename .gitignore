@@ -3,9 +3,12 @@
 
 # Personal local Geo Tag photos & Chrome user profiles
 assets/
+data/bin/
 data/chrome_profile/
 data/chrome_profiles/
 data/scheduler.log
+data/tunnel_state.json
+data/tunnel.log
 run_daily_1030am.bat
 run_daily_schedule.bat
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import subprocess
@@ -11,13 +12,29 @@ from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import Body, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi import Body, FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.chrome_manager import get_chrome_status
 from app.config_store import BASE_DIR, ConfigStore
 from app.form_filler import AttendanceRunManager, run_attendance_fill
+from app.live_host import (
+    DEFAULT_ENV_PATH,
+    DEFAULT_TUNNEL_STATE_PATH,
+    SESSION_COOKIE_NAME,
+    ensure_dashboard_passcode,
+    find_cloudflared_executable,
+    generate_passcode,
+    get_active_tunnel,
+    load_dashboard_passcode,
+    make_session_token,
+    resolve_public_base_url,
+    save_dashboard_passcode,
+    start_cloudflare_tunnel,
+    stop_cloudflare_tunnel,
+    verify_passcode_or_cookie,
+)
 from app.models import (
     AppConfig,
     BrowserMode,
@@ -73,11 +90,25 @@ def create_app(
     store: ConfigStore | None = None,
     fill_runner: FillRunner | None = None,
     run_manager: AttendanceRunManager | None = None,
+    env_path: Path | None = None,
+    tunnel_state_path: Path | None = None,
 ) -> FastAPI:
     """Create and configure the FastAPI instance."""
     config_store = store or ConfigStore()
     runner = fill_runner or _default_fill_runner
     manager = run_manager or AttendanceRunManager()
+
+    default_cfg_path = BASE_DIR / "data" / "config.json"
+    is_default_store = config_store.path.resolve() == default_cfg_path.resolve()
+    resolved_env_path = env_path or (
+        DEFAULT_ENV_PATH if is_default_store else config_store.path.parent / ".env"
+    )
+    resolved_tunnel_state_path = tunnel_state_path or (
+        DEFAULT_TUNNEL_STATE_PATH
+        if is_default_store
+        else config_store.path.parent / "tunnel_state.json"
+    )
+    resolved_tunnel_log_path = resolved_tunnel_state_path.parent / "tunnel.log"
 
     @asynccontextmanager
     async def _lifespan(_: FastAPI):
@@ -89,9 +120,158 @@ def create_app(
     app = FastAPI(
         title="Internship Attendance Auto-Filler",
         description="Opens and fills daily Google Form attendance sheets.",
-        version="2.2.0",
+        version="2.3.0",
         lifespan=_lifespan,
     )
+
+    def _current_passcode() -> str:
+        return load_dashboard_passcode(resolved_env_path, check_process_env=True)
+
+    def _is_https_request(request: Request) -> bool:
+        fwd_proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+        return request.url.scheme == "https" or fwd_proto == "https"
+
+    def _set_session_cookie(response: Response, passcode: str, request: Request) -> None:
+        response.set_cookie(
+            key=SESSION_COOKIE_NAME,
+            value=make_session_token(passcode),
+            httponly=True,
+            samesite="lax",
+            secure=_is_https_request(request),
+            max_age=7 * 24 * 60 * 60,
+            path="/",
+        )
+
+    @app.middleware("http")
+    async def _passcode_auth_middleware(request: Request, call_next):
+        if request.method == "OPTIONS":
+            return await call_next(request)
+
+        path = request.url.path
+        public_paths = {
+            "/",
+            "/api/health",
+            "/api/auth/status",
+            "/api/auth/login",
+            "/api/auth/logout",
+            "/approve",
+            "/api/run/approve",
+        }
+        if path in public_paths or path.startswith("/static/"):
+            return await call_next(request)
+
+        passcode = _current_passcode()
+        if not passcode:
+            return await call_next(request)
+
+        if path == "/api/run" and request.method == "GET":
+            token = request.query_params.get("token", "")
+            if manager.is_valid_status_token(token):
+                return await call_next(request)
+
+        provided_header = request.headers.get("x-dashboard-passcode", "")
+        session_cookie = request.cookies.get(SESSION_COOKIE_NAME, "")
+        if verify_passcode_or_cookie(passcode, provided_header, session_cookie):
+            return await call_next(request)
+
+        return JSONResponse(status_code=401, content={"detail": "Dashboard passcode required."})
+
+    @app.get("/api/auth/status")
+    def get_auth_status(request: Request) -> dict:
+        passcode = _current_passcode()
+        if not passcode:
+            return {"passcode_enabled": False, "authenticated": True, "locked": False}
+        authed = verify_passcode_or_cookie(
+            passcode,
+            request.headers.get("x-dashboard-passcode", ""),
+            request.cookies.get(SESSION_COOKIE_NAME, ""),
+        )
+        return {"passcode_enabled": True, "authenticated": authed, "locked": not authed}
+
+    @app.post("/api/auth/login")
+    def login_dashboard(
+        request: Request,
+        response: Response,
+        payload: dict[str, str] = Body(default={}),
+    ) -> dict:
+        passcode = _current_passcode()
+        if not passcode:
+            return {"authenticated": True, "passcode_enabled": False}
+        supplied = str((payload or {}).get("passcode") or "").strip()
+        if not verify_passcode_or_cookie(passcode, provided_header=supplied):
+            raise HTTPException(status_code=401, detail="Incorrect passcode.")
+        _set_session_cookie(response, passcode, request)
+        return {"authenticated": True, "passcode_enabled": True}
+
+    @app.post("/api/auth/logout")
+    def logout_dashboard(response: Response) -> dict:
+        response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+        return {"authenticated": False}
+
+    @app.get("/api/live-host")
+    def get_live_host_status(request: Request) -> dict:
+        passcode = _current_passcode()
+        port = request.url.port or 8765
+        active = get_active_tunnel(resolved_tunnel_state_path)
+        return {
+            "cloudflared_installed": bool(find_cloudflared_executable()),
+            "tunnel_running": bool(active),
+            "public_url": str((active or {}).get("url") or ""),
+            "tunnel_port": (active or {}).get("port"),
+            "local_url": f"http://127.0.0.1:{port}",
+            "passcode_enabled": bool(passcode),
+            "passcode": passcode,
+        }
+
+    @app.post("/api/live-host/start")
+    async def api_start_live_host(
+        request: Request,
+        response: Response,
+        payload: dict[str, int] | None = Body(default=None),
+    ) -> dict:
+        port = int((payload or {}).get("port") or request.url.port or 8765)
+        passcode = ensure_dashboard_passcode(resolved_env_path)
+        _set_session_cookie(response, passcode, request)
+        try:
+            info = await asyncio.to_thread(
+                start_cloudflare_tunnel,
+                port,
+                state_path=resolved_tunnel_state_path,
+                log_path=resolved_tunnel_log_path,
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        return {
+            "cloudflared_installed": True,
+            "tunnel_running": True,
+            "public_url": info["url"],
+            "tunnel_port": info["port"],
+            "local_url": f"http://127.0.0.1:{port}",
+            "passcode_enabled": True,
+            "passcode": passcode,
+        }
+
+    @app.post("/api/live-host/stop")
+    def api_stop_live_host(request: Request) -> dict:
+        stop_cloudflare_tunnel(resolved_tunnel_state_path)
+        passcode = _current_passcode()
+        port = request.url.port or 8765
+        return {
+            "cloudflared_installed": bool(find_cloudflared_executable()),
+            "tunnel_running": False,
+            "public_url": "",
+            "tunnel_port": None,
+            "local_url": f"http://127.0.0.1:{port}",
+            "passcode_enabled": bool(passcode),
+            "passcode": passcode,
+        }
+
+    @app.post("/api/live-host/rotate-passcode")
+    def api_rotate_passcode(request: Request, response: Response) -> dict:
+        new_code = generate_passcode()
+        save_dashboard_passcode(new_code, resolved_env_path)
+        _set_session_cookie(response, new_code, request)
+        return {"passcode_enabled": True, "passcode": new_code}
 
     def _resolve_request(
         req: FillRequest | None,
@@ -247,7 +427,14 @@ def create_app(
 
         if workflow_mode == "sequential":
             sent_stages: set[str] = set()
-            base_url = str(http_request.base_url).rstrip("/")
+            base_url = resolve_public_base_url(
+                str(http_request.base_url).rstrip("/"),
+                local_port=http_request.url.port,
+                env_path=resolved_env_path,
+                state_path=resolved_tunnel_state_path,
+                forwarded_proto=http_request.headers.get("x-forwarded-proto", ""),
+                forwarded_host=http_request.headers.get("x-forwarded-host", ""),
+            )
 
             def _on_state(snap: RunStateSnapshot) -> None:
                 should_email = send_notes or require_approval
@@ -386,7 +573,7 @@ def create_app(
         }}
         renderSnap(data);
         const timer = setInterval(async () => {{
-          const poll = await fetch("/api/run");
+          const poll = await fetch("/api/run?token=" + encodeURIComponent(token));
           const snap = await poll.json();
           renderSnap(snap);
           if (!["starting", "submitting", "advancing", "waiting_for_email_approval"].includes(snap.state)) {{
