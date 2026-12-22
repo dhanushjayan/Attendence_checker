@@ -46,11 +46,12 @@ class NotificationSettings(BaseModel):
     recipients: list[str] = Field(
         default_factory=lambda: [
             "252410024.sclas@saveetha.com",
+            "252410002.sclas@saveetha.com",
             "252410007.sclas@saveetha.com",
             "hemanath.r65@gmail.com",
         ]
     )
-    mobile_numbers: list[str] = Field(default_factory=lambda: ["7603934793", "7200702655"])
+    mobile_numbers: list[str] = Field(default_factory=lambda: ["7603934793", "7200702655", "7708433177"])
     schedule_time: str = "11:00"
     timezone: str = "Asia/Kolkata"
 

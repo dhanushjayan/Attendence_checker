@@ -1054,7 +1054,7 @@ async def run_sequential_in_context(
             snapshot.state = "waiting_for_email_approval"
             snapshot.summary = (
                 f"Form 1/{len(profiles)} ({profile.name}) filled & verified. "
-                "Waiting for you to click 'Approve & Submit Both Forms' in Gmail (or Dashboard)."
+                "Waiting for you to click 'Approve & Submit' in Gmail (or Dashboard)."
             )
         else:
             if remaining > 0:

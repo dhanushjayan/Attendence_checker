@@ -91,9 +91,9 @@ function syncWorkflowControls() {
         : `Open & Fill ${enabledCount} Form`;
   } else {
     btn.textContent =
-      enabledCount === 2
-        ? "Open & Fill Both Forms"
-        : `Open & Fill ${enabledCount} Form${enabledCount === 1 ? "" : "s"}`;
+      enabledCount === 1
+        ? "Open & Fill 1 Form"
+        : `Open & Fill All ${enabledCount} Forms`;
   }
 }
 
@@ -800,7 +800,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     syncLayoutButtons(state.config.layout);
     renderProfiles();
     await loadScheduleAndNotifications();
-    showBanner("success", "Restored default Dhanush H & Vishal R profiles.");
+    showBanner("success", "Restored default intern profiles (Dhanush H, Vishal R, Abilash).");
   });
 
   el("live-start-btn")?.addEventListener("click", async () => {

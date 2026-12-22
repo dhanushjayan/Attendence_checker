@@ -19,7 +19,7 @@ DEFAULT_FORM_URL = (
 
 
 def build_default_config() -> AppConfig:
-    """Return initial configuration seeded with Person 1 and Person 2."""
+    """Return initial configuration seeded with Dhanush H, Vishal R, and Abilash."""
     return AppConfig(
         form_url=DEFAULT_FORM_URL,
         form_title="Internship Attendance BCA 'A' Section Batch 2024-2027",
@@ -56,6 +56,18 @@ def build_default_config() -> AppConfig:
                 supervisor_name="Suganya",
                 supervisor_contact="+ 91 95516 06253",
                 photo_folder="assets/vishal",
+            ),
+            PersonProfile(
+                id="person-3",
+                enabled=True,
+                register_number="252410002",
+                name="Abilash",
+                company_name="Black Straw",
+                reporting_time="8:00 AM",
+                designation="QA",
+                supervisor_name="Ashwini priya",
+                supervisor_contact="+ 91 95516 06253",
+                photo_folder="assets/abilash",
             ),
         ],
     )

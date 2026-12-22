@@ -194,10 +194,12 @@ def test_config_store_seeds_and_persists(tmp_path: Path) -> None:
     assert cfg_path.is_file()
     assert loaded.auto_submit is False
     assert loaded.workflow_mode == "sequential"
-    assert [p.name for p in loaded.profiles] == ["Dhanush H", "Vishal R"]
-    assert [p.register_number for p in loaded.profiles] == ["252410024", "252410007"]
+    assert [p.name for p in loaded.profiles] == ["Dhanush H", "Vishal R", "Abilash"]
+    assert [p.register_number for p in loaded.profiles] == ["252410024", "252410007", "252410002"]
     assert loaded.profiles[0].designation == "AI/ML Intern"
     assert loaded.profiles[1].designation == "UI/UX Design Intern"
+    assert loaded.profiles[2].designation == "QA"
+    assert loaded.profiles[2].company_name == "Black Straw"
 
     loaded.profiles[0].reporting_time = "9:15 am"
     store.save(loaded)
@@ -314,7 +316,7 @@ def test_fastapi_endpoints_and_static_assets(tmp_path: Path) -> None:
     assert client.get("/static/styles.css").status_code == 200
 
     cfg_resp = client.get("/api/config").json()
-    assert len(cfg_resp["config"]["profiles"]) == 2
+    assert len(cfg_resp["config"]["profiles"]) == 3
     assert cfg_resp["config"]["workflow_mode"] == "sequential"
 
     start_resp = client.post("/api/run/start", json={"date_format": "custom", "custom_date": "17/12/2026"})
@@ -338,7 +340,7 @@ def test_fastapi_endpoints_and_static_assets(tmp_path: Path) -> None:
     body = fill_resp.json()
     assert body["ok"] is True
     assert all(r["submitted"] is False for r in body["results"])
-    assert captured == [(["person-1", "person-2"], "17/12/2026", "auto", "tabs", "simultaneous_shared")]
+    assert captured == [(["person-1", "person-2", "person-3"], "17/12/2026", "auto", "tabs", "simultaneous_shared")]
 
 
 def _start_mock_server(html_body: str = MOCK_GOOGLE_FORM_HTML) -> tuple[socketserver.TCPServer, str]:
@@ -576,7 +578,7 @@ def test_dashboard_renders_without_js_errors_and_starts_sequential_run(tmp_path:
 
                 await page.goto(f"http://127.0.0.1:{port}/", wait_until="networkidle")
                 await page.wait_for_selector(".person-card")
-                assert await page.locator(".person-card").count() == 2
+                assert await page.locator(".person-card").count() == 3
                 assert await page.locator("#workflow-mode").input_value() == "sequential"
 
                 await page.click("#fill-both-btn")
@@ -936,11 +938,13 @@ def test_github_pages_static_site_renders_without_errors() -> None:
 
                 await page.goto(f"http://127.0.0.1:{port}/index.html", wait_until="networkidle")
                 await page.wait_for_selector(".card")
-                assert await page.locator(".card").count() == 2
+                assert await page.locator(".card").count() == 3
                 href0 = await page.locator("#open-link-0").get_attribute("href")
                 href1 = await page.locator("#open-link-1").get_attribute("href")
+                href2 = await page.locator("#open-link-2").get_attribute("href")
                 assert href0 and "252410024" in href0 and "Dhanush+H" in href0
                 assert href1 and "252410007" in href1 and "Vishal+R" in href1
+                assert href2 and "252410002" in href2 and "Abilash" in href2
                 assert errors == []
             finally:
                 await browser.close()
@@ -957,10 +961,13 @@ def test_email_approval_button_submits_both_forms_with_photos_sequentially(tmp_p
 
     d1 = tmp_path / "dhanush"
     d2 = tmp_path / "vishal"
+    d3 = tmp_path / "abilash"
     d1.mkdir()
     d2.mkdir()
+    d3.mkdir()
     (d1 / "dhanush.jpeg").write_bytes(b"img1")
     (d2 / "vishal.jpeg").write_bytes(b"img2")
+    (d3 / "WhatsApp Image 2026-12-21 at 4.43.52 PM.jpeg").write_bytes(b"img3")
 
     picker_html = """<!doctype html><html><body>
       <input type="file" id="picker-file" />
@@ -1020,6 +1027,7 @@ def test_email_approval_button_submits_both_forms_with_photos_sequentially(tmp_p
     cfg.form_url = mock_url
     cfg.profiles[0].photo_folder = str(d1)
     cfg.profiles[1].photo_folder = str(d2)
+    cfg.profiles[2].photo_folder = str(d3)
     store.save(cfg)
 
     manager = AttendanceRunManager()
@@ -1087,10 +1095,15 @@ def test_email_approval_button_submits_both_forms_with_photos_sequentially(tmp_p
 
                 final_snap = await asyncio.wait_for(seq_task, timeout=20.0)
                 assert final_snap.state == "completed"
-                assert len(final_snap.results) == 2
+                assert len(final_snap.results) == 3
                 assert final_snap.results[0].submitted is True
                 assert final_snap.results[1].submitted is True
+                assert final_snap.results[2].submitted is True
                 assert final_snap.results[1].fields[-1].actual == "vishal.jpeg"
+                assert (
+                    final_snap.results[2].fields[-1].actual
+                    == "WhatsApp Image 2026-12-21 at 4.43.52 PM.jpeg"
+                )
                 submissions.append("done")
             finally:
                 await browser.close()

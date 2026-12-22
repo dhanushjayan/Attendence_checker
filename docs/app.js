@@ -1,6 +1,6 @@
 const FORM_URL =
   "https://docs.google.com/forms/d/e/1FAIpQLSf-P8TxRmDkBCU9Vh7kT5Lel5vyQYOmPayra9huiLhHZXQu1g/viewform";
-const STORAGE_KEY = "attendance_pages_profiles_v1";
+const STORAGE_KEY = "attendance_pages_profiles_v2";
 
 const DEFAULT_PROFILES = [
   {
@@ -21,6 +21,16 @@ const DEFAULT_PROFILES = [
     reporting_time: "08:00",
     designation: "UI/UX Design Intern",
     supervisor_name: "Suganya",
+    supervisor_contact: "+ 91 95516 06253",
+  },
+  {
+    id: "person-3",
+    register_number: "252410002",
+    name: "Abilash",
+    company_name: "Black Straw",
+    reporting_time: "08:00",
+    designation: "QA",
+    supervisor_name: "Ashwini priya",
     supervisor_contact: "+ 91 95516 06253",
   },
 ];

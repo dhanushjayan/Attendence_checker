@@ -15,12 +15,14 @@
     "sender_email": "hemanath.r65@gmail.com",
     "recipients": [
       "252410024.sclas@saveetha.com",
+      "252410002.sclas@saveetha.com",
       "252410007.sclas@saveetha.com",
       "hemanath.r65@gmail.com"
     ],
     "mobile_numbers": [
       "7603934793",
-      "7200702655"
+      "7200702655",
+      "7708433177"
     ],
     "schedule_time": "12:01",
     "timezone": "Asia/Kolkata"
@@ -49,6 +51,18 @@
       "supervisor_name": "Suganya",
       "supervisor_contact": "+ 91 95516 06253",
       "photo_folder": "assets/vishal"
+    },
+    {
+      "id": "person-1797839314701",
+      "enabled": true,
+      "register_number": "252410002",
+      "name": "Abilash",
+      "company_name": "Black Straw",
+      "reporting_time": "8:00 AM",
+      "designation": "QA",
+      "supervisor_name": "Ashwini priya",
+      "supervisor_contact": "+ 91 95516 06253",
+      "photo_folder": "assets/abilash"
     }
   ]
 }

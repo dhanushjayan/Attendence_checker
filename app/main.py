@@ -543,7 +543,7 @@ def create_app(
 <body>
   <div class="box">
     <h1>Submitting Internship Attendance</h1>
-    <div id="status" class="status">Confirming approval token and submitting Form 1 &amp; Form 2...</div>
+    <div id="status" class="status">Confirming approval token and submitting queued attendance forms...</div>
     <ul id="list"></ul>
     <p style="margin-top:18px;"><a href="/">Open Attendance Dashboard</a></p>
   </div>

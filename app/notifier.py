@@ -96,12 +96,14 @@ def build_notification_email(
 ) -> tuple[str, str, str]:
     """Return (subject, plain_body, html_body) for an attendance email notification."""
     date_label = date_value.strip() or "Today"
+    count_label = "both" if len(profiles) == 2 else f"all {len(profiles)}"
+    names_list = ", ".join(p.name for p in profiles) or "interns"
 
     if stage == "approval_request":
         subject = f"[Action Required] Click Submit to Record Attendance ({date_label})"
         lead = (
             f"Attendance details and Geo Tag Photos for {date_label} are filled and verified. "
-            "Review the summary below and click the Submit button in this email to automatically submit both forms."
+            f"Review the summary below and click the Submit button in this email to automatically submit {count_label} forms."
         )
     elif stage == "ready":
         subject = f"[{schedule_label}] Attendance Ready ({date_label}) — Attach Geo Tag Photo & Submit"
@@ -129,7 +131,7 @@ def build_notification_email(
     if approval_url.strip():
         plain_lines.extend(
             [
-                f"SUBMIT BOTH FORMS AUTOMATICALLY: {approval_url.strip()}",
+                f"SUBMIT {count_label.upper()} FORMS AUTOMATICALLY: {approval_url.strip()}",
                 "",
             ]
         )
@@ -194,7 +196,7 @@ def build_notification_email(
         )
         approval_block = (
             '<div style="margin:0 0 18px;padding:16px;background:#e3f3ed;border:1px solid #a9d9c8;border-radius:8px;">'
-            '<p style="margin:0 0 10px;color:#094a39;font-size:14px;font-weight:600;">Ready to submit both Dhanush H &amp; Vishal R:</p>'
+            f'<p style="margin:0 0 10px;color:#094a39;font-size:14px;font-weight:600;">Ready to submit {html.escape(names_list)}:</p>'
             f"{mailto_btn}{laptop_btn}"
             '<p style="margin:8px 0 0;color:#094a39;font-size:12px;">'
             "On mobile phone: tap <strong>Approve &amp; Submit (Tap Send from Phone)</strong> and press Send in Gmail (or just reply <strong>APPROVE</strong>). "
@@ -230,7 +232,7 @@ def build_notification_email(
       </tbody>
     </table>
     <p style="margin:14px 0 0;color:#53645e;font-size:12px;">
-      Clicking Approve &amp; Submit opens your local attendance dashboard on this PC and submits Form 1 followed by Form 2 automatically.
+      Clicking Approve &amp; Submit triggers your local attendance dashboard on this PC and submits all {len(profiles)} enabled forms one-by-one automatically.
     </p>
   </div>
 </body>

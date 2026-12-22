@@ -29,6 +29,7 @@ def main() -> int:
         return 0
 
     sched_label = format_schedule_time_12h(cfg.notifications.schedule_time)
+    order_hint = " -> ".join(p.name for p in profiles)
     result = send_gmail_notification(
         config=cfg,
         profiles=profiles,
@@ -36,7 +37,7 @@ def main() -> int:
         stage="cloud_reminder",
         extra_note=(
             f"Sent by GitHub Actions daily {sched_label} IST schedule. "
-            "Open each link one-by-one (submit Dhanush H first, then open Vishal R) so Google Forms never asks to update progress."
+            f"Open each link one-by-one in order ({order_hint}) so Google Forms never asks to update progress."
         ),
     )
     print(result.message)
